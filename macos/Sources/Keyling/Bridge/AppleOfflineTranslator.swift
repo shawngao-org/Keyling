@@ -98,7 +98,9 @@ final class AppleOfflineTranslator: @unchecked Sendable {
         }
 
         currentTask?.cancel()
-        #if canImport(Translation)
+        // `TranslationSession(installedSource:target:)` requires the macOS 26 SDK (Swift 6.2+).
+        // Guarding with `compiler(>=6.2)` keeps local builds compiling cleanly on macOS 15 / Xcode 16 too.
+        #if canImport(Translation) && compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let srcId = Self.appleLocaleIdentifier(for: sourceLang)
             let tgtId = Self.appleLocaleIdentifier(for: targetLang)
