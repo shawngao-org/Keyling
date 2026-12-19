@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Test & Build macOS (arm64)
+    runs-on: macos-15
+
+    env:
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: macos/.build
+          key: ${{ runner.os }}-swiftpm-${{ hashFiles('macos/Package.swift', 'macos/Sources/**/*.swift', 'macos/Sources/**/*.h') }}
+          restore-keys: |
+            ${{ runner.os }}-swiftpm-
+
+      - name: Print toolchain info
+        run: |
+          rustc --version
+          cargo --version
+          swift --version
+          xcodebuild -version
+
+      - name: Run Rust workspace tests
+        run: cargo test --release --workspace
+
+      - name: Build Keyling.app, .pkg, and .dmg
+        run: make dist
+
+      - name: Verify bundle signature and checksums
+        run: |
+          codesign --verify --deep --strict build/Keyling.app
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Keyling-macOS-${{ github.sha }}
+          path: |
+            dist/*.pkg
+            dist/*.dmg
+            dist/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
