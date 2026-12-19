@@ -1,0 +1,11 @@
+[package]
+name = "llime-translate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+llime-engine = { path = "../llime-engine" }
+llime-plugin = { path = "../llime-plugin" }
+serde = { workspace = true }
+tokio = { workspace = true }

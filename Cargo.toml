@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/llime-engine",
+    "crates/llime-storage",
+    "crates/llime-theme",
+    "crates/llime-plugin",
+    "crates/llime-translate",
+    "crates/llime-core",
+    "crates/llime-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+crossbeam-channel = "0.5"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+boa_engine = "0.20"
+dirs = "5"
+urlencoding = "2"
+flate2 = "1"
+base64 = "0.22"
+zip = { version = "2", default-features = false, features = ["deflate"] }

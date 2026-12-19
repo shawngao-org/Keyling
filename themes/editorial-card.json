@@ -1,0 +1,112 @@
+{
+  "meta": {
+    "id": "editorial-card",
+    "name": "Editorial Learning Card",
+    "author": "Keyling",
+    "version": "1.0.0",
+    "description": "Alternative flexible layout placing translation banner above vertical-friendly candidates with warm paper / slate ink palettes."
+  },
+  "layout": {
+    "default_orientation": "vertical",
+    "corner_radius": 16.0,
+    "border_width": 1.5,
+    "padding": { "top": 10.0, "right": 14.0, "bottom": 10.0, "left": 14.0 },
+    "slot_spacing": 8.0,
+    "candidate_spacing": 6.0,
+    "max_candidates_per_page": 7,
+    "expanded_grid_columns": 4,
+    "expanded_grid_max_rows": 6,
+    "slots": [
+      {
+        "id": "preedit_bar",
+        "kind": "preedit",
+        "visible": "when_composing",
+        "alignment": "leading",
+        "show_mode_badge": true
+      },
+      {
+        "id": "translation_banner",
+        "kind": "translation_preview",
+        "visible": "when_translation_available",
+        "alignment": "leading",
+        "show_vocab_star": true,
+        "show_shortcut_hint": true
+      },
+      {
+        "id": "candidate_list",
+        "kind": "candidates",
+        "visible": "always",
+        "alignment": "leading",
+        "show_index": true,
+        "show_expand_button": true
+      },
+      {
+        "id": "learning_detail",
+        "kind": "learning_card",
+        "visible": "when_learning_info_active",
+        "alignment": "leading",
+        "show_ipa": true,
+        "show_pos": true,
+        "show_meaning": true,
+        "show_example": true
+      },
+      {
+        "id": "footer",
+        "kind": "status_footer",
+        "visible": "always",
+        "alignment": "trailing",
+        "show_mode_badge": false
+      }
+    ]
+  },
+  "typography": {
+    "font_family": "New York",
+    "preedit_size": 13.0,
+    "candidate_size": 15.5,
+    "index_size": 11.0,
+    "translation_size": 13.5,
+    "ipa_font_family": "Menlo",
+    "ipa_size": 11.5,
+    "detail_size": 12.0
+  },
+  "tokens": {
+    "light": {
+      "background": "#FDFBF7F8",
+      "vibrancy": "none",
+      "border": "#D9CFC1",
+      "shadow_color": "#2E251B22",
+      "shadow_radius": 18.0,
+      "text_primary": "#26211B",
+      "text_secondary": "#6B6257",
+      "text_muted": "#9C9286",
+      "accent": "#C85A32",
+      "highlight_bg": "#C85A321A",
+      "highlight_text": "#A6421F",
+      "target_badge_bg": "#2B7A781E",
+      "target_badge_text": "#1F5E5C",
+      "ai_badge_bg": "#6B4E9B1E",
+      "ai_badge_text": "#563B82",
+      "vocab_star_active": "#D97706",
+      "divider": "#E8DFD3"
+    },
+    "dark": {
+      "background": "#191C24F5",
+      "vibrancy": "sidebar",
+      "border": "#333A4A",
+      "shadow_color": "#00000077",
+      "shadow_radius": 22.0,
+      "text_primary": "#ECEFF4",
+      "text_secondary": "#A5B0C5",
+      "text_muted": "#6E7990",
+      "accent": "#E8835C",
+      "highlight_bg": "#E8835C2B",
+      "highlight_text": "#FFB08F",
+      "target_badge_bg": "#4FD1C526",
+      "target_badge_text": "#81E6D9",
+      "ai_badge_bg": "#B794F426",
+      "ai_badge_text": "#D6BCFA",
+      "vocab_star_active": "#F6AD55",
+      "divider": "#2C3342"
+    }
+  }
+}

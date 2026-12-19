@@ -1,0 +1,32 @@
+#!/bin/bash
+set -uo pipefail
+
+APP_PATH="/Library/Input Methods/Keyling.app"
+INPUT_SOURCE_ID="com.keyling.inputmethod.Keyling.zh"
+
+# 1. Refresh LaunchServices registration
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" 2>/dev/null || true
+
+# 2. Register & enable input source inside the active console user's GUI session (no logout required)
+CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
+    if [ -n "$CONSOLE_UID" ]; then
+        launchctl asuser "$CONSOLE_UID" /bin/sh -c 'rm -f "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/com.apple.IntlDataCache"* "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/com.apple.scriptmanager2.le.cache" "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.IntlDataCache"* 2>/dev/null || true' 2>/dev/null || true
+        launchctl asuser "$CONSOLE_UID" /usr/bin/swift -e "
+import Carbon
+import Foundation
+let url = URL(fileURLWithPath: \"$APP_PATH\") as CFURL
+_ = TISRegisterInputSource(url)
+for sid in [\"com.keyling.inputmethod.Keyling\", \"com.keyling.inputmethod.Keyling.zh\", \"com.keyling.inputmethod.Keyling.en\"] {
+    let filter = [kTISPropertyInputSourceID as String: sid] as CFDictionary
+    if let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource], let src = list.first {
+        _ = TISEnableInputSource(src)
+    }
+}
+" 2>/dev/null || true
+        launchctl asuser "$CONSOLE_UID" killall KeyboardSettings TextInputMenuAgent TextInputSwitcher CursorUIViewService 2>/dev/null || true
+    fi
+fi
+
+exit 0

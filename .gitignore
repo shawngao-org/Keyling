@@ -1,0 +1,12 @@
+/target
+/.build
+/macos/.build
+/build
+/dist
+*.a
+*.dylib
+*.app
+*.pkg
+*.dmg
+.DS_Store
+Cargo.lock

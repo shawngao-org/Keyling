@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+
+# Stop running Keyling (and legacy LearnLanguageIME) processes cleanly before replacing the bundle
+killall KeylingPreferences LearnLanguageIMEPreferences 2>/dev/null || true
+killall Keyling LearnLanguageIME 2>/dev/null || true
+
+exit 0

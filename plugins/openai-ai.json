@@ -1,0 +1,22 @@
+{
+  "id": "openai-compatible",
+  "name": "OpenAI-Compatible AI Translator",
+  "version": "1.0.0",
+  "kind": "ai",
+  "enabled": false,
+  "priority": 90,
+  "requires_network": true,
+  "is_local_loopback": false,
+  "runtime": {
+    "type": "http",
+    "method": "POST",
+    "url": "{{config.base_url|https://api.openai.com/v1}}/chat/completions",
+    "headers": {
+      "Content-Type": "application/json",
+      "Authorization": "Bearer {{secret.api_key}}"
+    },
+    "body_template": "{\"model\":\"{{config.model|gpt-4o-mini}}\",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":\"Translate from {{source_lang}} to {{target_lang}}. Return concise JSON: {\\\"translation\\\":\\\"...\\\",\\\"ipa\\\":\\\"...\\\",\\\"pos\\\":\\\"...\\\",\\\"meaning\\\":\\\"...\\\",\\\"polish\\\":\\\"...\\\"}\"},{\"role\":\"user\",\"content\":\"{{text_json}}\"}]}",
+    "timeout_ms": 4000,
+    "response_path": "choices.0.message.content"
+  }
+}

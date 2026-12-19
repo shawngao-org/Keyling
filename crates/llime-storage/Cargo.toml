@@ -1,0 +1,16 @@
+[package]
+name = "llime-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+llime-engine = { path = "../llime-engine" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+rusqlite = { workspace = true }
+crossbeam-channel = { workspace = true }
+dirs = { workspace = true }
+reqwest = { workspace = true }
+flate2 = { workspace = true }
+base64 = { workspace = true }

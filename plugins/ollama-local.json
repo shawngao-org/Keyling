@@ -1,0 +1,21 @@
+{
+  "id": "ollama-local",
+  "name": "Ollama Local LLM",
+  "version": "1.0.0",
+  "kind": "ai",
+  "enabled": false,
+  "priority": 80,
+  "requires_network": false,
+  "is_local_loopback": true,
+  "runtime": {
+    "type": "http",
+    "method": "POST",
+    "url": "http://127.0.0.1:11434/api/generate",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body_template": "{\"model\":\"{{config.model|qwen2.5:3b}}\",\"stream\":false,\"prompt\":\"Translate '{{text_json}}' from {{source_lang}} to {{target_lang}}. Reply with the concise translation only.\"}",
+    "timeout_ms": 4000,
+    "response_path": "response"
+  }
+}

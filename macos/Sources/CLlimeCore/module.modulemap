@@ -1,0 +1,4 @@
+module CLlimeCore {
+    header "include/llime_core.h"
+    export *
+}

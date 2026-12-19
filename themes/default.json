@@ -1,0 +1,105 @@
+{
+  "meta": {
+    "id": "default",
+    "name": "macOS Frost (Default)",
+    "author": "Keyling",
+    "version": "1.0.0",
+    "description": "Clean macOS-native frosted glass theme with adaptive light/dark palettes and flexible slot layout."
+  },
+  "layout": {
+    "default_orientation": "horizontal",
+    "corner_radius": 12.0,
+    "border_width": 1.0,
+    "padding": { "top": 8.0, "right": 10.0, "bottom": 8.0, "left": 10.0 },
+    "slot_spacing": 6.0,
+    "candidate_spacing": 8.0,
+    "max_candidates_per_page": 6,
+    "expanded_grid_columns": 5,
+    "expanded_grid_max_rows": 6,
+    "slots": [
+      {
+        "id": "preedit_bar",
+        "kind": "preedit",
+        "visible": "when_composing",
+        "alignment": "leading",
+        "show_mode_badge": true
+      },
+      {
+        "id": "candidate_list",
+        "kind": "candidates",
+        "visible": "always",
+        "alignment": "leading",
+        "show_index": true,
+        "show_expand_button": true
+      },
+      {
+        "id": "translation_bar",
+        "kind": "translation_preview",
+        "visible": "when_translation_available",
+        "alignment": "leading",
+        "show_vocab_star": true,
+        "show_shortcut_hint": true
+      },
+      {
+        "id": "learning_detail",
+        "kind": "learning_card",
+        "visible": "when_learning_info_active",
+        "alignment": "leading",
+        "show_ipa": true,
+        "show_pos": true,
+        "show_meaning": true,
+        "show_example": true
+      }
+    ]
+  },
+  "typography": {
+    "font_family": "SF Pro Text",
+    "preedit_size": 13.0,
+    "candidate_size": 15.0,
+    "index_size": 11.0,
+    "translation_size": 13.0,
+    "ipa_font_family": "SF Mono",
+    "ipa_size": 11.5,
+    "detail_size": 12.0
+  },
+  "tokens": {
+    "light": {
+      "background": "#F8F9FBEE",
+      "vibrancy": "popover",
+      "border": "#00000018",
+      "shadow_color": "#00000024",
+      "shadow_radius": 16.0,
+      "text_primary": "#1D1D1F",
+      "text_secondary": "#6E6E73",
+      "text_muted": "#8E8E93",
+      "accent": "#007AFF",
+      "highlight_bg": "#007AFF1A",
+      "highlight_text": "#005EC4",
+      "target_badge_bg": "#34C7591F",
+      "target_badge_text": "#1E7E34",
+      "ai_badge_bg": "#AF52DE1F",
+      "ai_badge_text": "#7D2EA8",
+      "vocab_star_active": "#FF9500",
+      "divider": "#00000012"
+    },
+    "dark": {
+      "background": "#1E1E22EE",
+      "vibrancy": "hud_window",
+      "border": "#FFFFFF1C",
+      "shadow_color": "#00000066",
+      "shadow_radius": 20.0,
+      "text_primary": "#F5F5F7",
+      "text_secondary": "#A1A1A6",
+      "text_muted": "#6E6E73",
+      "accent": "#0A84FF",
+      "highlight_bg": "#0A84FF33",
+      "highlight_text": "#64D2FF",
+      "target_badge_bg": "#30D15826",
+      "target_badge_text": "#63E686",
+      "ai_badge_bg": "#BF5AF22B",
+      "ai_badge_text": "#DA8FFF",
+      "vocab_star_active": "#FFD60A",
+      "divider": "#FFFFFF14"
+    }
+  }
+}

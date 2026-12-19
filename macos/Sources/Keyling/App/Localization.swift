@@ -1,0 +1,1111 @@
+import Foundation
+import SwiftUI
+
+enum AppLocale: String, CaseIterable {
+    case zhHans = "zh-Hans"
+    case en = "en"
+    case ja = "ja"
+
+    static func resolve(setting: String?) -> AppLocale {
+        switch setting {
+        case "zh-Hans", "zh", "zh-CN":
+            return .zhHans
+        case "en", "en-US", "en-GB":
+            return .en
+        case "ja", "jp":
+            return .ja
+        default:
+            for lang in Locale.preferredLanguages {
+                let lower = lang.lowercased()
+                if lower.hasPrefix("zh") { return .zhHans }
+                if lower.hasPrefix("ja") { return .ja }
+                if lower.hasPrefix("en") { return .en }
+            }
+            return .en
+        }
+    }
+}
+
+/// Compile-time exhaustive localization keys for Preferences, Theme Editor, and macOS IMK Menu Bar.
+enum L10nKey {
+    // Window & App Menu
+    case prefsWindowTitle
+    case appMenuCloseWindow
+    case appMenuQuit
+    case editMenuTitle
+    case editUndo
+    case editRedo
+    case editCut
+    case editCopy
+    case editPaste
+    case editSelectAll
+
+    // Sidebar Sections
+    case sectionGeneral
+    case sectionLearning
+    case sectionShortcuts
+    case sectionThemes
+    case sectionPlugins
+    case sectionVocab
+
+    // Footer & Common
+    case footerAutoSaved
+    case cancel
+    case delete
+    case refresh
+    case apply
+    case edit
+    case duplicate
+    case save
+    case saveAndApply
+    case close
+
+    // General Tab — Language
+    case secInterfaceLanguage
+    case labelInterfaceLanguage
+    case langFollowSystem
+
+    // General Tab — Pinyin
+    case secPinyin
+    case labelPinyinScheme
+    case schemeFullPinyin
+    case schemeXiaohe
+    case schemeMicrosoft
+    case schemeZiranma
+    case schemeSogou
+    case schemeZhinengAbc
+    case toggleJianpin
+
+    // General Tab — Layout & Appearance
+    case secAppearance
+    case labelCandidateLayout
+    case layoutHorizontal
+    case layoutVertical
+    case toggleExpandableGrid
+
+    // General Tab — Punctuation & Pairs
+    case secPunctuation
+    case toggleFullWidthPunct
+    case toggleAutoPair
+
+    // General Tab — Network
+    case secNetwork
+    case toggleNetwork
+
+    // General Tab — Fuzzy Pinyin
+    case secFuzzyPinyin
+    case toggleFuzzyPinyin
+    case btnSaveFuzzy
+
+    // Learning Tab
+    case secTranslation
+    case labelZhTargetLang
+    case labelEnTargetLang
+    case toggleEnglishCandidates
+    case labelTranslationMode
+    case modeTraditional
+    case modeAi
+    case langEn
+    case langJa
+    case langKo
+    case langFr
+    case langDe
+    case langEs
+    case langRu
+    case langZhHans
+    case langZhHant
+    case langOff
+
+    // Learning Tab — Apple Offline Translation
+    case secAppleOffline
+    case applePackInstalled
+    case applePackAvailable
+    case applePackUnsupported
+    case btnRefreshStatus
+    case btnDownloadApplePack
+
+    // Learning Tab — Features
+    case secLearningFeatures
+    case toggleBilingualInput
+    case toggleAuxLearningCard
+    case toggleAutoVocab
+    case toggleAiPolish
+
+    // Shortcuts Tab
+    case secShortcuts
+    case shortcutSwitchLanguage
+    case shortcutToggleTarget
+    case shortcutToggleVocab
+    case shortcutToggleTranslationMode
+    case shortcutToggleExpand
+    case shortcutTogglePunctuation
+    case btnApplyShortcuts
+    case btnResetShortcuts
+
+    // Themes Tab
+    case themesTitle
+    case themesDirPrefix
+    case btnNewTheme
+    case btnImportTheme
+    case helpImportTheme
+    case helpReloadThemes
+    case helpOpenThemesDir
+    case badgeBuiltin
+    case badgeCustom
+    case badgeStickers
+    case labelActiveTheme
+    case helpExportTheme
+    case helpDeleteTheme
+    case alertDeleteThemeTitle
+    case defaultCustomThemeName
+    case defaultCustomThemeDesc
+    case themeCopySuffix
+
+    // Theme Editor Sheet
+    case editorTitle
+    case editorSecBasic
+    case editorThemeName
+    case editorThemeId
+    case editorAuthor
+    case editorDescription
+    case editorSecLayout
+    case editorDefaultOrientation
+    case editorCornerRadius
+    case editorBorderWidth
+    case editorFontStyle
+    case fontSfPro
+    case fontSfRounded
+    case fontPingFang
+    case fontNewYork
+    case editorSecColors
+    case editorColorMode
+    case colorModeLight
+    case colorModeDark
+    case colorBg
+    case colorBorder
+    case colorAccent
+    case colorTextPrimary
+    case colorHighlightBg
+    case colorHighlightText
+    case toggleGradientBg
+    case colorGradientEnd
+    case labelBgImageNone
+    case btnClearBgImage
+    case btnPickBgCurrent
+    case btnPickBgBoth
+    case labelBgImageOpacity
+    case editorSecStickers
+    case labelCornerPicker
+    case cornerTopLeft
+    case cornerTopRight
+    case cornerBottomLeft
+    case cornerBottomRight
+    case labelNoStickers
+    case labelCornerUnset
+    case btnClearCorner
+    case btnChooseImage
+    case labelWidth
+    case labelHeight
+    case labelOffsetX
+    case labelOffsetY
+    case labelOpacity
+    case panelPickBgTitle
+    case panelPickStickerTitle
+
+    // Plugins Tab
+    case pluginsTitle
+    case labelNetworkRequired
+    case labelOfflineLocal
+    case placeholderApiKey
+    case btnSaveApiKey
+
+    // Vocab & Dict Tab
+    case btnExportAnki
+    case btnExportCsv
+    case secDictSync
+    case btnSyncNow
+    case toggleAutoSync
+    case labelSyncInterval
+    case interval24h
+    case interval7d
+    case interval30d
+    case labelGboardDict
+    case btnImportGboard
+    case btnExportGboard
+
+    // Panels & Status Messages
+    case panelImportThemeTitle
+    case panelImportThemePrompt
+    case panelExportThemeTitle
+    case statusConfigSaved
+    case statusThemeApplyFailed
+    case statusSyncStarted
+    case statusOfflineCannotSync
+    case statusUnknownError
+
+    // macOS Top Input Method Menu Bar
+    case menuModeZh
+    case menuModeEn
+    case menuEnCandOn
+    case menuEnCandOff
+    case menuTransTrad
+    case menuTransAi
+    case menuNetOn
+    case menuNetOff
+    case menuLayoutHoriz
+    case menuLayoutVert
+    case menuSwitchThemeHeader
+    case menuPreferences
+}
+
+final class L10n: ObservableObject {
+    static let shared = L10n()
+
+    @Published private(set) var locale: AppLocale
+
+    private init() {
+        self.locale = AppLocale.resolve(setting: "system")
+    }
+
+    func apply(setting: String?) {
+        let next = AppLocale.resolve(setting: setting)
+        if next != locale {
+            if Thread.isMainThread {
+                locale = next
+            } else {
+                DispatchQueue.main.async {
+                    self.locale = next
+                }
+            }
+        }
+    }
+
+    func t(_ key: L10nKey) -> String {
+        switch locale {
+        case .zhHans: return Self.zh(key)
+        case .en: return Self.en(key)
+        case .ja: return Self.ja(key)
+        }
+    }
+
+    // MARK: - Formatted Helpers
+
+    func statusThemeApplied(_ name: String) -> String {
+        switch locale {
+        case .zhHans: return "已应用主题「\(name)」"
+        case .en: return "Applied theme \"\(name)\""
+        case .ja: return "テーマ「\(name)」を適用しました"
+        }
+    }
+
+    func statusThemesRefreshed(_ count: Int) -> String {
+        switch locale {
+        case .zhHans: return "已刷新主题列表（共 \(count) 个）"
+        case .en: return "Reloaded themes (\(count) total)"
+        case .ja: return "テーマ一覧を更新しました（\(count) 件）"
+        }
+    }
+
+    func statusThemeImported(_ name: String) -> String {
+        switch locale {
+        case .zhHans: return "已导入主题「\(name)」"
+        case .en: return "Imported theme \"\(name)\""
+        case .ja: return "テーマ「\(name)」をインポートしました"
+        }
+    }
+
+    func statusImportFailed(_ err: String) -> String {
+        switch locale {
+        case .zhHans: return "导入失败：\(err)"
+        case .en: return "Import failed: \(err)"
+        case .ja: return "インポート失敗：\(err)"
+        }
+    }
+
+    func statusThemeExported(_ file: String) -> String {
+        switch locale {
+        case .zhHans: return "已导出主题包：\(file)"
+        case .en: return "Exported theme archive: \(file)"
+        case .ja: return "テーマをエクスポートしました：\(file)"
+        }
+    }
+
+    func statusExportFailed(_ err: String) -> String {
+        switch locale {
+        case .zhHans: return "导出失败：\(err)"
+        case .en: return "Export failed: \(err)"
+        case .ja: return "エクスポート失敗：\(err)"
+        }
+    }
+
+    func statusThemeSaved(_ name: String) -> String {
+        switch locale {
+        case .zhHans: return "已保存主题「\(name)」"
+        case .en: return "Saved theme \"\(name)\""
+        case .ja: return "テーマ「\(name)」を保存しました"
+        }
+    }
+
+    func statusThemeSaveFailed(_ err: String) -> String {
+        switch locale {
+        case .zhHans: return "保存失败：\(err)"
+        case .en: return "Save failed: \(err)"
+        case .ja: return "保存失敗：\(err)"
+        }
+    }
+
+    func statusThemeDeleted(_ name: String) -> String {
+        switch locale {
+        case .zhHans: return "已删除主题「\(name)」"
+        case .en: return "Deleted theme \"\(name)\""
+        case .ja: return "テーマ「\(name)」を削除しました"
+        }
+    }
+
+    func statusDeleteFailed(_ err: String) -> String {
+        switch locale {
+        case .zhHans: return "删除失败：\(err)"
+        case .en: return "Delete failed: \(err)"
+        case .ja: return "削除失敗：\(err)"
+        }
+    }
+
+    func statusApiKeySaved(_ pluginId: String) -> String {
+        switch locale {
+        case .zhHans: return "已保存插件 \(pluginId) 的 API 密钥"
+        case .en: return "Saved API key for \(pluginId)"
+        case .ja: return "\(pluginId) の API キーを保存しました"
+        }
+    }
+
+    func statusFileExported(_ file: String) -> String {
+        switch locale {
+        case .zhHans: return "已导出至 \(file)"
+        case .en: return "Exported to \(file)"
+        case .ja: return "\(file) にエクスポートしました"
+        }
+    }
+
+    func statusGboardImported(_ count: Int) -> String {
+        switch locale {
+        case .zhHans: return "已导入 \(count) 条 Gboard 词条"
+        case .en: return "Imported \(count) Gboard entries"
+        case .ja: return "Gboard 辞書を \(count) 件インポートしました"
+        }
+    }
+
+    func alertDeleteThemeMessage(name: String, id: String) -> String {
+        switch locale {
+        case .zhHans: return "将移除主题「\(name)」（\(id)）。如果正在使用该主题，将自动切回默认主题。"
+        case .en: return "Remove theme \"\(name)\" (\(id))? If currently active, it will revert to the default theme."
+        case .ja: return "テーマ「\(name)」（\(id)）を削除しますか？使用中の場合はデフォルトテーマに戻ります。"
+        }
+    }
+
+    func vocabTitle(_ count: Int) -> String {
+        switch locale {
+        case .zhHans: return "生词本（\(count)）"
+        case .en: return "Vocabulary (\(count))"
+        case .ja: return "単語帳（\(count)）"
+        }
+    }
+
+    func dictStatsLine(lexicon: Int, bilingual: Int) -> String {
+        switch locale {
+        case .zhHans: return "已加载 \(lexicon) 拼音词条 · \(bilingual) 双语词条"
+        case .en: return "Loaded \(lexicon) Pinyin entries · \(bilingual) bilingual entries"
+        case .ja: return "ピンイン \(lexicon) 語 · 対訳 \(bilingual) 語を読み込み済み"
+        }
+    }
+
+    func bgImageLabel(_ filename: String) -> String {
+        switch locale {
+        case .zhHans: return "背景图：\(filename)"
+        case .en: return "Background: \(filename)"
+        case .ja: return "背景画像：\(filename)"
+        }
+    }
+
+    func stickersConfiguredLine(count: Int, corners: String) -> String {
+        switch locale {
+        case .zhHans: return "已配置 \(count)/4：\(corners)"
+        case .en: return "Configured \(count)/4: \(corners)"
+        case .ja: return "設定済み \(count)/4：\(corners)"
+        }
+    }
+
+    func cornerAssetLabel(corner: String, file: String) -> String {
+        switch locale {
+        case .zhHans: return "\(corner)：\(file)"
+        case .en: return "\(corner): \(file)"
+        case .ja: return "\(corner)：\(file)"
+        }
+    }
+
+    func menuPinyinScheme(_ schemeLabel: String) -> String {
+        switch locale {
+        case .zhHans: return "拼音方案：\(schemeLabel)"
+        case .en: return "Pinyin: \(schemeLabel)"
+        case .ja: return "ピンイン方式：\(schemeLabel)"
+        }
+    }
+
+    func pinyinSchemeLabel(_ id: String) -> String {
+        switch id {
+        case "xiaohe": return t(.schemeXiaohe)
+        case "microsoft": return t(.schemeMicrosoft)
+        case "ziranma": return t(.schemeZiranma)
+        case "sogou": return t(.schemeSogou)
+        case "zhineng_abc": return t(.schemeZhinengAbc)
+        default: return t(.schemeFullPinyin)
+        }
+    }
+
+    // MARK: - Simplified Chinese
+
+    private static func zh(_ key: L10nKey) -> String {
+        switch key {
+        case .prefsWindowTitle: return "Keyling 偏好设置"
+        case .appMenuCloseWindow: return "关闭窗口"
+        case .appMenuQuit: return "退出偏好设置"
+        case .editMenuTitle: return "编辑"
+        case .editUndo: return "撤销"
+        case .editRedo: return "重做"
+        case .editCut: return "剪切"
+        case .editCopy: return "拷贝"
+        case .editPaste: return "粘贴"
+        case .editSelectAll: return "全选"
+
+        case .sectionGeneral: return "通用与输入"
+        case .sectionLearning: return "语言学习"
+        case .sectionShortcuts: return "快捷键"
+        case .sectionThemes: return "主题外观"
+        case .sectionPlugins: return "翻译插件"
+        case .sectionVocab: return "生词本与词库"
+
+        case .footerAutoSaved: return "更改已自动保存并实时生效"
+        case .cancel: return "取消"
+        case .delete: return "删除"
+        case .refresh: return "刷新"
+        case .apply: return "应用"
+        case .edit: return "编辑"
+        case .duplicate: return "复制"
+        case .save: return "仅保存"
+        case .saveAndApply: return "保存并应用"
+        case .close: return "关闭"
+
+        case .secInterfaceLanguage: return "界面语言"
+        case .labelInterfaceLanguage: return "显示语言"
+        case .langFollowSystem: return "跟随系统"
+
+        case .secPinyin: return "简体中文拼音"
+        case .labelPinyinScheme: return "拼音方案"
+        case .schemeFullPinyin: return "全拼"
+        case .schemeXiaohe: return "小鹤双拼"
+        case .schemeMicrosoft: return "微软双拼"
+        case .schemeZiranma: return "自然码双拼"
+        case .schemeSogou: return "搜狗双拼"
+        case .schemeZhinengAbc: return "智能ABC双拼"
+        case .toggleJianpin: return "启用简拼与简全混拼"
+
+        case .secAppearance: return "候选栏外观"
+        case .labelCandidateLayout: return "候选词布局"
+        case .layoutHorizontal: return "横版"
+        case .layoutVertical: return "竖版"
+        case .toggleExpandableGrid: return "启用候选词网格展开"
+
+        case .secPunctuation: return "标点与自动补全"
+        case .toggleFullWidthPunct: return "中文模式下使用中文全角标点"
+        case .toggleAutoPair: return "括号与引号自动补全"
+
+        case .secNetwork: return "网络与隐私"
+        case .toggleNetwork: return "允许联网翻译"
+
+        case .secFuzzyPinyin: return "模糊音"
+        case .toggleFuzzyPinyin: return "启用模糊音匹配"
+        case .btnSaveFuzzy: return "保存模糊音设置"
+
+        case .secTranslation: return "翻译语言与模式"
+        case .labelZhTargetLang: return "中文输入 → 目标语言"
+        case .labelEnTargetLang: return "英文输入 → 目标语言"
+        case .toggleEnglishCandidates: return "启用英文候选词与实时翻译"
+        case .labelTranslationMode: return "翻译模式"
+        case .modeTraditional: return "传统翻译模式"
+        case .modeAi: return "AI 翻译模式"
+        case .langEn: return "英语"
+        case .langJa: return "日语"
+        case .langKo: return "韩语"
+        case .langFr: return "法语"
+        case .langDe: return "德语"
+        case .langEs: return "西班牙语"
+        case .langRu: return "俄语"
+        case .langZhHans: return "简体中文"
+        case .langZhHant: return "繁体中文"
+        case .langOff: return "关闭翻译"
+
+        case .secAppleOffline: return "Apple 离线翻译"
+        case .applePackInstalled: return "已安装中↔英离线翻译包"
+        case .applePackAvailable: return "尚未下载中↔英离线翻译包"
+        case .applePackUnsupported: return "当前系统不支持 Apple 离线翻译"
+        case .btnRefreshStatus: return "刷新状态"
+        case .btnDownloadApplePack: return "下载中↔英离线翻译包"
+
+        case .secLearningFeatures: return "学习辅助"
+        case .toggleBilingualInput: return "双语输入与目标语候选"
+        case .toggleAuxLearningCard: return "常驻辅助学习信息卡片"
+        case .toggleAutoVocab: return "生词本自动记录"
+        case .toggleAiPolish: return "AI 表达润色与语法纠错"
+
+        case .secShortcuts: return "自定义快捷键"
+        case .shortcutSwitchLanguage: return "中 / 英语言切换"
+        case .shortcutToggleTarget: return "切换目标语候选"
+        case .shortcutToggleVocab: return "加入 / 移出生词本"
+        case .shortcutToggleTranslationMode: return "切换翻译模式"
+        case .shortcutToggleExpand: return "展开 / 收起候选网格"
+        case .shortcutTogglePunctuation: return "切换全角 / 半角标点"
+        case .btnApplyShortcuts: return "应用快捷键"
+        case .btnResetShortcuts: return "恢复默认"
+
+        case .themesTitle: return "主题管理"
+        case .themesDirPrefix: return "主题目录："
+        case .btnNewTheme: return "新建主题"
+        case .btnImportTheme: return "导入主题包..."
+        case .helpImportTheme: return "导入 .lltheme 或 .zip 主题包"
+        case .helpReloadThemes: return "刷新主题列表"
+        case .helpOpenThemesDir: return "在 Finder 中打开"
+        case .badgeBuiltin: return "内置"
+        case .badgeCustom: return "自定义"
+        case .badgeStickers: return "贴纸"
+        case .labelActiveTheme: return "当前使用"
+        case .helpExportTheme: return "导出为 .lltheme"
+        case .helpDeleteTheme: return "删除主题"
+        case .alertDeleteThemeTitle: return "确认删除主题？"
+        case .defaultCustomThemeName: return "自定义主题"
+        case .defaultCustomThemeDesc: return "自定义主题"
+        case .themeCopySuffix: return "副本"
+
+        case .editorTitle: return "编辑主题"
+        case .editorSecBasic: return "基本信息"
+        case .editorThemeName: return "主题名称"
+        case .editorThemeId: return "主题 ID"
+        case .editorAuthor: return "作者"
+        case .editorDescription: return "简介"
+        case .editorSecLayout: return "布局与字体"
+        case .editorDefaultOrientation: return "默认方向"
+        case .editorCornerRadius: return "圆角半径"
+        case .editorBorderWidth: return "边框宽度"
+        case .editorFontStyle: return "字体风格"
+        case .fontSfPro: return "系统默认 (SF Pro)"
+        case .fontSfRounded: return "圆体 (SF Rounded)"
+        case .fontPingFang: return "苹方简体 (PingFang SC)"
+        case .fontNewYork: return "衬线 (New York)"
+        case .editorSecColors: return "配色与背景"
+        case .editorColorMode: return "外观模式"
+        case .colorModeLight: return "浅色"
+        case .colorModeDark: return "深色"
+        case .colorBg: return "背景色"
+        case .colorBorder: return "边框色"
+        case .colorAccent: return "强调色"
+        case .colorTextPrimary: return "主文字"
+        case .colorHighlightBg: return "高亮背景"
+        case .colorHighlightText: return "高亮文字"
+        case .toggleGradientBg: return "双色渐变背景"
+        case .colorGradientEnd: return "渐变尾色"
+        case .labelBgImageNone: return "背景图：未设置"
+        case .btnClearBgImage: return "清除背景图"
+        case .btnPickBgCurrent: return "当前模式选图..."
+        case .btnPickBgBoth: return "浅深共用选图..."
+        case .labelBgImageOpacity: return "背景图透明度"
+        case .editorSecStickers: return "四角贴纸"
+        case .labelCornerPicker: return "角落位置"
+        case .cornerTopLeft: return "左上角"
+        case .cornerTopRight: return "右上角"
+        case .cornerBottomLeft: return "左下角"
+        case .cornerBottomRight: return "右下角"
+        case .labelNoStickers: return "未配置贴纸"
+        case .labelCornerUnset: return "未设置"
+        case .btnClearCorner: return "清除"
+        case .btnChooseImage: return "选择图片..."
+        case .labelWidth: return "宽度"
+        case .labelHeight: return "高度"
+        case .labelOffsetX: return "偏移 X"
+        case .labelOffsetY: return "偏移 Y"
+        case .labelOpacity: return "透明度"
+        case .panelPickBgTitle: return "选择背景图"
+        case .panelPickStickerTitle: return "选择角落贴纸图片"
+
+        case .pluginsTitle: return "翻译插件"
+        case .labelNetworkRequired: return "联网"
+        case .labelOfflineLocal: return "本地"
+        case .placeholderApiKey: return "输入 API Key"
+        case .btnSaveApiKey: return "保存密钥"
+
+        case .btnExportAnki: return "导出 Anki TSV"
+        case .btnExportCsv: return "导出 CSV"
+        case .secDictSync: return "官方词库同步"
+        case .btnSyncNow: return "立即同步"
+        case .toggleAutoSync: return "定时自动同步"
+        case .labelSyncInterval: return "同步周期"
+        case .interval24h: return "每 24 小时"
+        case .interval7d: return "每 7 天"
+        case .interval30d: return "每 30 天"
+        case .labelGboardDict: return "Gboard 个人词典"
+        case .btnImportGboard: return "导入 TSV..."
+        case .btnExportGboard: return "导出 TSV..."
+
+        case .panelImportThemeTitle: return "导入主题包"
+        case .panelImportThemePrompt: return "导入"
+        case .panelExportThemeTitle: return "导出主题包"
+        case .statusConfigSaved: return "配置已保存"
+        case .statusThemeApplyFailed: return "应用主题失败"
+        case .statusSyncStarted: return "已开始后台同步词库..."
+        case .statusOfflineCannotSync: return "当前为离线模式，请先开启联网"
+        case .statusUnknownError: return "未知错误"
+
+        case .menuModeZh: return "输入模式：简体中文"
+        case .menuModeEn: return "输入模式：英文 EN"
+        case .menuEnCandOn: return "英文候选与翻译：开启"
+        case .menuEnCandOff: return "英文候选与翻译：关闭"
+        case .menuTransTrad: return "翻译模式：传统"
+        case .menuTransAi: return "翻译模式：AI"
+        case .menuNetOn: return "联网翻译：开启"
+        case .menuNetOff: return "联网翻译：纯本地"
+        case .menuLayoutHoriz: return "候选栏布局：横版"
+        case .menuLayoutVert: return "候选栏布局：竖版"
+        case .menuSwitchThemeHeader: return "切换主题"
+        case .menuPreferences: return "偏好设置与主题管理..."
+        }
+    }
+
+    // MARK: - English
+
+    private static func en(_ key: L10nKey) -> String {
+        switch key {
+        case .prefsWindowTitle: return "Keyling Preferences"
+        case .appMenuCloseWindow: return "Close Window"
+        case .appMenuQuit: return "Quit Preferences"
+        case .editMenuTitle: return "Edit"
+        case .editUndo: return "Undo"
+        case .editRedo: return "Redo"
+        case .editCut: return "Cut"
+        case .editCopy: return "Copy"
+        case .editPaste: return "Paste"
+        case .editSelectAll: return "Select All"
+
+        case .sectionGeneral: return "General"
+        case .sectionLearning: return "Learning"
+        case .sectionShortcuts: return "Shortcuts"
+        case .sectionThemes: return "Themes"
+        case .sectionPlugins: return "Plugins"
+        case .sectionVocab: return "Vocabulary & Dict"
+
+        case .footerAutoSaved: return "Changes are saved automatically"
+        case .cancel: return "Cancel"
+        case .delete: return "Delete"
+        case .refresh: return "Refresh"
+        case .apply: return "Apply"
+        case .edit: return "Edit"
+        case .duplicate: return "Duplicate"
+        case .save: return "Save"
+        case .saveAndApply: return "Save & Apply"
+        case .close: return "Close"
+
+        case .secInterfaceLanguage: return "Language"
+        case .labelInterfaceLanguage: return "Interface Language"
+        case .langFollowSystem: return "Follow System"
+
+        case .secPinyin: return "Simplified Chinese Pinyin"
+        case .labelPinyinScheme: return "Pinyin Scheme"
+        case .schemeFullPinyin: return "Full Pinyin"
+        case .schemeXiaohe: return "Xiaohe Shuangpin"
+        case .schemeMicrosoft: return "Microsoft Shuangpin"
+        case .schemeZiranma: return "Ziranma Shuangpin"
+        case .schemeSogou: return "Sogou Shuangpin"
+        case .schemeZhinengAbc: return "Zhineng ABC Shuangpin"
+        case .toggleJianpin: return "Enable Initialism & Mixed Pinyin"
+
+        case .secAppearance: return "Candidate Window"
+        case .labelCandidateLayout: return "Layout"
+        case .layoutHorizontal: return "Horizontal"
+        case .layoutVertical: return "Vertical"
+        case .toggleExpandableGrid: return "Expandable Candidate Grid"
+
+        case .secPunctuation: return "Punctuation & Auto-Pair"
+        case .toggleFullWidthPunct: return "Full-Width Punctuation in Chinese Mode"
+        case .toggleAutoPair: return "Auto-Pair Brackets & Quotes"
+
+        case .secNetwork: return "Network & Privacy"
+        case .toggleNetwork: return "Allow Network Translation"
+
+        case .secFuzzyPinyin: return "Fuzzy Pinyin"
+        case .toggleFuzzyPinyin: return "Enable Fuzzy Pinyin"
+        case .btnSaveFuzzy: return "Save Fuzzy Rules"
+
+        case .secTranslation: return "Translation Languages & Mode"
+        case .labelZhTargetLang: return "Chinese Input → Target"
+        case .labelEnTargetLang: return "English Input → Target"
+        case .toggleEnglishCandidates: return "English Candidates & Live Translation"
+        case .labelTranslationMode: return "Translation Mode"
+        case .modeTraditional: return "Traditional"
+        case .modeAi: return "AI"
+        case .langEn: return "English"
+        case .langJa: return "Japanese"
+        case .langKo: return "Korean"
+        case .langFr: return "French"
+        case .langDe: return "German"
+        case .langEs: return "Spanish"
+        case .langRu: return "Russian"
+        case .langZhHans: return "Simplified Chinese"
+        case .langZhHant: return "Traditional Chinese"
+        case .langOff: return "Off"
+
+        case .secAppleOffline: return "Apple Offline Translation"
+        case .applePackInstalled: return "ZH ↔ EN offline pack installed"
+        case .applePackAvailable: return "ZH ↔ EN offline pack not downloaded"
+        case .applePackUnsupported: return "Not supported on this macOS version"
+        case .btnRefreshStatus: return "Refresh"
+        case .btnDownloadApplePack: return "Download ZH ↔ EN Offline Pack"
+
+        case .secLearningFeatures: return "Learning Features"
+        case .toggleBilingualInput: return "Bilingual Candidates"
+        case .toggleAuxLearningCard: return "Always Show Learning Info Card"
+        case .toggleAutoVocab: return "Auto-Save to Vocabulary"
+        case .toggleAiPolish: return "AI Polish & Grammar Notes"
+
+        case .secShortcuts: return "Custom Shortcuts"
+        case .shortcutSwitchLanguage: return "Switch Language (ZH / EN)"
+        case .shortcutToggleTarget: return "Toggle Target Candidates"
+        case .shortcutToggleVocab: return "Bookmark / Unbookmark Word"
+        case .shortcutToggleTranslationMode: return "Switch Translation Mode"
+        case .shortcutToggleExpand: return "Expand / Collapse Grid"
+        case .shortcutTogglePunctuation: return "Toggle Punctuation Width"
+        case .btnApplyShortcuts: return "Apply Shortcuts"
+        case .btnResetShortcuts: return "Reset Defaults"
+
+        case .themesTitle: return "Themes"
+        case .themesDirPrefix: return "Folder: "
+        case .btnNewTheme: return "New Theme"
+        case .btnImportTheme: return "Import..."
+        case .helpImportTheme: return "Import .lltheme or .zip archive"
+        case .helpReloadThemes: return "Reload themes from disk"
+        case .helpOpenThemesDir: return "Reveal in Finder"
+        case .badgeBuiltin: return "Built-in"
+        case .badgeCustom: return "Custom"
+        case .badgeStickers: return "Stickers"
+        case .labelActiveTheme: return "Active"
+        case .helpExportTheme: return "Export as .lltheme"
+        case .helpDeleteTheme: return "Delete Theme"
+        case .alertDeleteThemeTitle: return "Delete Theme?"
+        case .defaultCustomThemeName: return "Custom Theme"
+        case .defaultCustomThemeDesc: return "Custom theme"
+        case .themeCopySuffix: return "Copy"
+
+        case .editorTitle: return "Edit Theme"
+        case .editorSecBasic: return "General"
+        case .editorThemeName: return "Name"
+        case .editorThemeId: return "Theme ID"
+        case .editorAuthor: return "Author"
+        case .editorDescription: return "Description"
+        case .editorSecLayout: return "Layout & Typography"
+        case .editorDefaultOrientation: return "Default Orientation"
+        case .editorCornerRadius: return "Corner Radius"
+        case .editorBorderWidth: return "Border Width"
+        case .editorFontStyle: return "Font"
+        case .fontSfPro: return "System (SF Pro)"
+        case .fontSfRounded: return "Rounded (SF Rounded)"
+        case .fontPingFang: return "PingFang SC"
+        case .fontNewYork: return "Serif (New York)"
+        case .editorSecColors: return "Colors & Background"
+        case .editorColorMode: return "Appearance"
+        case .colorModeLight: return "Light"
+        case .colorModeDark: return "Dark"
+        case .colorBg: return "Background"
+        case .colorBorder: return "Border"
+        case .colorAccent: return "Accent"
+        case .colorTextPrimary: return "Primary Text"
+        case .colorHighlightBg: return "Highlight BG"
+        case .colorHighlightText: return "Highlight Text"
+        case .toggleGradientBg: return "Gradient Background"
+        case .colorGradientEnd: return "End Color"
+        case .labelBgImageNone: return "Background Image: None"
+        case .btnClearBgImage: return "Clear"
+        case .btnPickBgCurrent: return "Choose (Current)..."
+        case .btnPickBgBoth: return "Choose (Both)..."
+        case .labelBgImageOpacity: return "Image Opacity"
+        case .editorSecStickers: return "Corner Stickers"
+        case .labelCornerPicker: return "Corner"
+        case .cornerTopLeft: return "Top Left"
+        case .cornerTopRight: return "Top Right"
+        case .cornerBottomLeft: return "Bottom Left"
+        case .cornerBottomRight: return "Bottom Right"
+        case .labelNoStickers: return "No corner stickers configured"
+        case .labelCornerUnset: return "Not set"
+        case .btnClearCorner: return "Clear"
+        case .btnChooseImage: return "Choose Image..."
+        case .labelWidth: return "Width"
+        case .labelHeight: return "Height"
+        case .labelOffsetX: return "Offset X"
+        case .labelOffsetY: return "Offset Y"
+        case .labelOpacity: return "Opacity"
+        case .panelPickBgTitle: return "Choose Background Image"
+        case .panelPickStickerTitle: return "Choose Corner Sticker Image"
+
+        case .pluginsTitle: return "Translation Plugins"
+        case .labelNetworkRequired: return "Online"
+        case .labelOfflineLocal: return "Local"
+        case .placeholderApiKey: return "Enter API Key"
+        case .btnSaveApiKey: return "Save Key"
+
+        case .btnExportAnki: return "Export Anki TSV"
+        case .btnExportCsv: return "Export CSV"
+        case .secDictSync: return "Dictionary Sync"
+        case .btnSyncNow: return "Sync Now"
+        case .toggleAutoSync: return "Auto Sync"
+        case .labelSyncInterval: return "Interval"
+        case .interval24h: return "Every 24 Hours"
+        case .interval7d: return "Every 7 Days"
+        case .interval30d: return "Every 30 Days"
+        case .labelGboardDict: return "Gboard Personal Dictionary"
+        case .btnImportGboard: return "Import TSV..."
+        case .btnExportGboard: return "Export TSV..."
+
+        case .panelImportThemeTitle: return "Import Theme Archive"
+        case .panelImportThemePrompt: return "Import"
+        case .panelExportThemeTitle: return "Export Theme Archive"
+        case .statusConfigSaved: return "Settings saved"
+        case .statusThemeApplyFailed: return "Failed to apply theme"
+        case .statusSyncStarted: return "Dictionary sync started..."
+        case .statusOfflineCannotSync: return "Offline mode enabled; enable network to sync"
+        case .statusUnknownError: return "Unknown error"
+
+        case .menuModeZh: return "Mode: Chinese"
+        case .menuModeEn: return "Mode: English"
+        case .menuEnCandOn: return "English Candidates: On"
+        case .menuEnCandOff: return "English Candidates: Off"
+        case .menuTransTrad: return "Translator: Traditional"
+        case .menuTransAi: return "Translator: AI"
+        case .menuNetOn: return "Network Translation: On"
+        case .menuNetOff: return "Network Translation: Offline"
+        case .menuLayoutHoriz: return "Layout: Horizontal"
+        case .menuLayoutVert: return "Layout: Vertical"
+        case .menuSwitchThemeHeader: return "Switch Theme"
+        case .menuPreferences: return "Preferences & Themes..."
+        }
+    }
+
+    // MARK: - Japanese
+
+    private static func ja(_ key: L10nKey) -> String {
+        switch key {
+        case .prefsWindowTitle: return "Keyling 環境設定"
+        case .appMenuCloseWindow: return "ウインドウを閉じる"
+        case .appMenuQuit: return "環境設定を終了"
+        case .editMenuTitle: return "編集"
+        case .editUndo: return "取り消す"
+        case .editRedo: return "やり直す"
+        case .editCut: return "カット"
+        case .editCopy: return "コピー"
+        case .editPaste: return "ペースト"
+        case .editSelectAll: return "すべてを選択"
+
+        case .sectionGeneral: return "一般と入力"
+        case .sectionLearning: return "言語学習"
+        case .sectionShortcuts: return "ショートカット"
+        case .sectionThemes: return "テーマ外観"
+        case .sectionPlugins: return "翻訳プラグイン"
+        case .sectionVocab: return "単語帳と辞書"
+
+        case .footerAutoSaved: return "変更は自動的に保存されます"
+        case .cancel: return "キャンセル"
+        case .delete: return "削除"
+        case .refresh: return "更新"
+        case .apply: return "適用"
+        case .edit: return "編集"
+        case .duplicate: return "複製"
+        case .save: return "保存"
+        case .saveAndApply: return "保存して適用"
+        case .close: return "閉じる"
+
+        case .secInterfaceLanguage: return "表示言語"
+        case .labelInterfaceLanguage: return "アプリの言語"
+        case .langFollowSystem: return "システム設定に従う"
+
+        case .secPinyin: return "簡体字ピンイン"
+        case .labelPinyinScheme: return "ピンイン方式"
+        case .schemeFullPinyin: return "全ピン"
+        case .schemeXiaohe: return "小鶴双ピン"
+        case .schemeMicrosoft: return "Microsoft 双ピン"
+        case .schemeZiranma: return "自然碼双ピン"
+        case .schemeSogou: return "Sogou 双ピン"
+        case .schemeZhinengAbc: return "智能ABC双ピン"
+        case .toggleJianpin: return "簡ピン・混在入力を有効にする"
+
+        case .secAppearance: return "候補ウインドウ"
+        case .labelCandidateLayout: return "候補レイアウト"
+        case .layoutHorizontal: return "横向き"
+        case .layoutVertical: return "縦向き"
+        case .toggleExpandableGrid: return "候補グリッド展開を有効にする"
+
+        case .secPunctuation: return "句読点と自動補完"
+        case .toggleFullWidthPunct: return "中国語モードで全角句読点を使う"
+        case .toggleAutoPair: return "括弧・引用符の自動補完"
+
+        case .secNetwork: return "ネットワークとプライバシー"
+        case .toggleNetwork: return "オンライン翻訳を許可"
+
+        case .secFuzzyPinyin: return "あいまいピンイン"
+        case .toggleFuzzyPinyin: return "あいまい音を有効にする"
+        case .btnSaveFuzzy: return "設定を保存"
+
+        case .secTranslation: return "翻訳言語とモード"
+        case .labelZhTargetLang: return "中国語入力 → 翻訳先"
+        case .labelEnTargetLang: return "英語入力 → 翻訳先"
+        case .toggleEnglishCandidates: return "英語候補とリアルタイム翻訳"
+        case .labelTranslationMode: return "翻訳モード"
+        case .modeTraditional: return "通常翻訳"
+        case .modeAi: return "AI 翻訳"
+        case .langEn: return "英語"
+        case .langJa: return "日本語"
+        case .langKo: return "韓国語"
+        case .langFr: return "フランス語"
+        case .langDe: return "ドイツ語"
+        case .langEs: return "スペイン語"
+        case .langRu: return "ロシア語"
+        case .langZhHans: return "簡体字中国語"
+        case .langZhHant: return "繁体字中国語"
+        case .langOff: return "オフ"
+
+        case .secAppleOffline: return "Apple オフライン翻訳"
+        case .applePackInstalled: return "中↔英オフラインパック導入済み"
+        case .applePackAvailable: return "中↔英オフラインパック未ダウンロード"
+        case .applePackUnsupported: return "この macOS では利用できません"
+        case .btnRefreshStatus: return "再確認"
+        case .btnDownloadApplePack: return "中↔英オフラインパックを取得"
+
+        case .secLearningFeatures: return "学習機能"
+        case .toggleBilingualInput: return "バイリンガル候補表示"
+        case .toggleAuxLearningCard: return "学習情報カードを常時表示"
+        case .toggleAutoVocab: return "単語帳へ自動保存"
+        case .toggleAiPolish: return "AI 表現ブラッシュアップと文法"
+
+        case .secShortcuts: return "カスタムショートカット"
+        case .shortcutSwitchLanguage: return "言語切替（中 / 英）"
+        case .shortcutToggleTarget: return "翻訳先候補に切替"
+        case .shortcutToggleVocab: return "単語帳に登録 / 解除"
+        case .shortcutToggleTranslationMode: return "翻訳モード切替"
+        case .shortcutToggleExpand: return "候補グリッド展開 / 収納"
+        case .shortcutTogglePunctuation: return "全角 / 半角句読点切替"
+        case .btnApplyShortcuts: return "ショートカットを適用"
+        case .btnResetShortcuts: return "デフォルトに戻す"
+
+        case .themesTitle: return "テーマ管理"
+        case .themesDirPrefix: return "フォルダ："
+        case .btnNewTheme: return "新規テーマ"
+        case .btnImportTheme: return "インポート..."
+        case .helpImportTheme: return ".lltheme / .zip テーマを読み込む"
+        case .helpReloadThemes: return "テーマ一覧を再読み込み"
+        case .helpOpenThemesDir: return "Finder で開く"
+        case .badgeBuiltin: return "内蔵"
+        case .badgeCustom: return "カスタム"
+        case .badgeStickers: return "ステッカー"
+        case .labelActiveTheme: return "使用中"
+        case .helpExportTheme: return ".lltheme として書き出す"
+        case .helpDeleteTheme: return "テーマを削除"
+        case .alertDeleteThemeTitle: return "テーマを削除しますか？"
+        case .defaultCustomThemeName: return "カスタムテーマ"
+        case .defaultCustomThemeDesc: return "カスタムテーマ"
+        case .themeCopySuffix: return "コピー"
+
+        case .editorTitle: return "テーマ編集"
+        case .editorSecBasic: return "基本情報"
+        case .editorThemeName: return "テーマ名"
+        case .editorThemeId: return "テーマ ID"
+        case .editorAuthor: return "作成者"
+        case .editorDescription: return "説明"
+        case .editorSecLayout: return "レイアウトとフォント"
+        case .editorDefaultOrientation: return "既定の方向"
+        case .editorCornerRadius: return "角丸半径"
+        case .editorBorderWidth: return "枠線の太さ"
+        case .editorFontStyle: return "フォント"
+        case .fontSfPro: return "システム (SF Pro)"
+        case .fontSfRounded: return "丸ゴシック (SF Rounded)"
+        case .fontPingFang: return "PingFang SC"
+        case .fontNewYork: return "明朝 (New York)"
+        case .editorSecColors: return "配色と背景"
+        case .editorColorMode: return "外観モード"
+        case .colorModeLight: return "ライト"
+        case .colorModeDark: return "ダーク"
+        case .colorBg: return "背景色"
+        case .colorBorder: return "枠線色"
+        case .colorAccent: return "アクセント"
+        case .colorTextPrimary: return "文字色"
+        case .colorHighlightBg: return "選択背景"
+        case .colorHighlightText: return "選択文字"
+        case .toggleGradientBg: return "グラデーション背景"
+        case .colorGradientEnd: return "終了色"
+        case .labelBgImageNone: return "背景画像：なし"
+        case .btnClearBgImage: return "クリア"
+        case .btnPickBgCurrent: return "現在の外観に選択..."
+        case .btnPickBgBoth: return "両方の外観に選択..."
+        case .labelBgImageOpacity: return "背景画像の不透明度"
+        case .editorSecStickers: return "四隅ステッカー"
+        case .labelCornerPicker: return "位置"
+        case .cornerTopLeft: return "左上"
+        case .cornerTopRight: return "右上"
+        case .cornerBottomLeft: return "左下"
+        case .cornerBottomRight: return "右下"
+        case .labelNoStickers: return "ステッカー未設定"
+        case .labelCornerUnset: return "未設定"
+        case .btnClearCorner: return "クリア"
+        case .btnChooseImage: return "画像を選択..."
+        case .labelWidth: return "幅"
+        case .labelHeight: return "高さ"
+        case .labelOffsetX: return "オフセット X"
+        case .labelOffsetY: return "オフセット Y"
+        case .labelOpacity: return "不透明度"
+        case .panelPickBgTitle: return "背景画像を選択"
+        case .panelPickStickerTitle: return "ステッカー画像を選択"
+
+        case .pluginsTitle: return "翻訳プラグイン"
+        case .labelNetworkRequired: return "オンライン"
+        case .labelOfflineLocal: return "ローカル"
+        case .placeholderApiKey: return "API キーを入力"
+        case .btnSaveApiKey: return "保存"
+
+        case .btnExportAnki: return "Anki TSV 書き出し"
+        case .btnExportCsv: return "CSV 書き出し"
+        case .secDictSync: return "公式辞書同期"
+        case .btnSyncNow: return "今すぐ同期"
+        case .toggleAutoSync: return "自動同期"
+        case .labelSyncInterval: return "同期間隔"
+        case .interval24h: return "24 時間ごと"
+        case .interval7d: return "7 日ごと"
+        case .interval30d: return "30 日ごと"
+        case .labelGboardDict: return "Gboard ユーザー辞書"
+        case .btnImportGboard: return "TSV 読み込み..."
+        case .btnExportGboard: return "TSV 書き出し..."
+
+        case .panelImportThemeTitle: return "テーマを読み込む"
+        case .panelImportThemePrompt: return "読み込む"
+        case .panelExportThemeTitle: return "テーマを書き出す"
+        case .statusConfigSaved: return "設定を保存しました"
+        case .statusThemeApplyFailed: return "テーマの適用に失敗しました"
+        case .statusSyncStarted: return "辞書の同期を開始しました..."
+        case .statusOfflineCannotSync: return "オフラインモードのため同期できません"
+        case .statusUnknownError: return "不明なエラー"
+
+        case .menuModeZh: return "入力モード：中国語"
+        case .menuModeEn: return "入力モード：英語"
+        case .menuEnCandOn: return "英語候補と翻訳：オン"
+        case .menuEnCandOff: return "英語候補と翻訳：オフ"
+        case .menuTransTrad: return "翻訳モード：通常"
+        case .menuTransAi: return "翻訳モード：AI"
+        case .menuNetOn: return "オンライン翻訳：オン"
+        case .menuNetOff: return "オンライン翻訳：オフライン"
+        case .menuLayoutHoriz: return "候補レイアウト：横向き"
+        case .menuLayoutVert: return "候補レイアウト：縦向き"
+        case .menuSwitchThemeHeader: return "テーマ切替"
+        case .menuPreferences: return "環境設定とテーマ管理..."
+        }
+    }
+}

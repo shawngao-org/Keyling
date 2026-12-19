@@ -1,0 +1,2255 @@
+use crate::config::{AppConfig, InputMode, ShortcutConfig};
+use crate::punctuation::{PunctuationAndPairState, PunctuationOutcome};
+use llime_engine::{
+    chinese_to_pinyin_from_map, Candidate, CandidateKind, LanguageEngine, PinyinScheme,
+    StaticLexicon,
+};
+use llime_plugin::PluginManifest;
+use llime_storage::dict_sync::{
+    default_dicts_dir, resolve_dictionary_paths, sync_official_dictionaries,
+};
+use llime_storage::{export_vocab_anki_tsv, export_vocab_csv, AsyncStorage, VocabEntry};
+use llime_theme::{CandidateOrientation, ThemeDefinition, ThemeMeta, ThemeRegistry};
+use llime_translate::{TranslationCoordinator, TranslationMode, TranslationResult};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyEvent {
+    pub key: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub cmd: bool,
+    #[serde(default)]
+    pub is_modifier_tap: bool,
+}
+
+impl KeyEvent {
+    pub fn matches_binding(&self, binding: &str) -> bool {
+        let binding = binding.trim();
+        if binding.is_empty() {
+            return false;
+        }
+        let mut req_ctrl = false;
+        let mut req_shift = false;
+        let mut req_alt = false;
+        let mut req_cmd = false;
+        let mut req_key = String::new();
+
+        for part in binding.split('+') {
+            let p = part.trim();
+            match p.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => req_ctrl = true,
+                "shift" if binding.contains('+') => req_shift = true,
+                "alt" | "option" | "opt" => req_alt = true,
+                "cmd" | "command" | "meta" => req_cmd = true,
+                other => req_key = other.to_string(),
+            }
+        }
+
+        if !binding.contains('+') && matches!(req_key.as_str(), "shift" | "capslock") {
+            return self.key.eq_ignore_ascii_case(&req_key)
+                && (self.is_modifier_tap || req_key == "capslock")
+                && !self.ctrl
+                && !self.alt
+                && !self.cmd;
+        }
+
+        let key_matches = self.key.eq_ignore_ascii_case(&req_key)
+            || (!self.text.is_empty() && self.text.eq_ignore_ascii_case(&req_key));
+
+        key_matches
+            && self.ctrl == req_ctrl
+            && self.shift == req_shift
+            && self.alt == req_alt
+            && self.cmd == req_cmd
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiCandidate {
+    pub index: usize,
+    pub text: String,
+    pub annotation: String,
+    pub is_target_language: bool,
+    pub is_in_vocab: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiTranslationPreview {
+    pub source_word: String,
+    pub primary_translation: String,
+    pub all_translations: Vec<String>,
+    pub ipa: String,
+    pub pos: String,
+    pub meaning: String,
+    pub example: String,
+    pub polished: Option<String>,
+    pub grammar_note: Option<String>,
+    pub provider_id: String,
+    pub is_offline_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiSnapshot {
+    pub visible: bool,
+    pub preedit: String,
+    pub display_preedit: String,
+    pub preedit_cursor: usize,
+    pub display_preedit_cursor: usize,
+    pub input_mode: InputMode,
+    pub source_lang: String,
+    pub translation_mode: TranslationMode,
+    pub learning_target_lang: String,
+    pub target_language_focused: bool,
+    pub expanded: bool,
+    pub orientation: CandidateOrientation,
+    pub candidates: Vec<UiCandidate>,
+    pub all_candidate_count: usize,
+    pub selected_index: usize,
+    pub page: usize,
+    pub total_pages: usize,
+    pub translation_preview: Option<UiTranslationPreview>,
+    /// One of: "disabled", "ready", "loading", "not_found", "offline_not_found"
+    pub translation_status: String,
+    pub pinyin_scheme: PinyinScheme,
+    pub show_learning_card: bool,
+    pub is_current_in_vocab: bool,
+    pub network_enabled: bool,
+    pub active_theme_id: String,
+    pub status_toast: Option<String>,
+    pub tab_shortcut_label: String,
+    pub vocab_shortcut_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyResponse {
+    pub handled: bool,
+    pub commit_text: Option<String>,
+    pub move_cursor_left: u32,
+    pub delete_forward: u32,
+    pub snapshot: UiSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DictStats {
+    pub lexicon_entries: usize,
+    pub bilingual_entries: usize,
+    pub last_sync_secs: u64,
+    pub auto_sync_enabled: bool,
+    pub sync_interval_hours: u64,
+    pub sync_status_message: String,
+}
+
+#[derive(Debug, Clone)]
+enum AsyncTranslationState {
+    Idle,
+    Loading { source_text: String, gen_id: u64 },
+    Ready { result: TranslationResult },
+    NotFound { source_text: String, gen_id: u64 },
+}
+
+pub type AsyncSnapshotCallback = Arc<dyn Fn(UiSnapshot) + Send + Sync>;
+
+/// Main cross-platform IME runtime combining Engine, Async Storage, Themes, Translation,
+/// Plugins, and Scheduled Official Dictionary Auto-Sync.
+pub struct ImeRuntime {
+    pub config: AppConfig,
+    config_path: Option<PathBuf>,
+    plugin_settings_path: Option<PathBuf>,
+    pub engine: LanguageEngine,
+    pub storage: AsyncStorage,
+    pub themes: ThemeRegistry,
+    pub translator: Arc<TranslationCoordinator>,
+    tokio_rt: tokio::runtime::Runtime,
+
+    // Active composing session state (pure in-memory)
+    preedit: String,
+    /// Caret position inside `self.preedit` (0..=self.preedit.len()) for mid-Pinyin editing.
+    preedit_cursor: usize,
+    source_candidates: Vec<Candidate>,
+    selected_source_idx: usize,
+    target_language_focused: bool,
+    selected_target_idx: usize,
+    expanded: bool,
+    page: usize,
+    prev_committed_word: Option<String>,
+    pending_phrase_pinyin: String,
+    pending_phrase_text: String,
+    punct_state: PunctuationAndPairState,
+    vocab_keys: HashSet<(String, String)>,
+
+    // Async translation state with generation counter to prevent stale updates
+    translation_gen: Arc<AtomicU64>,
+    async_translation: Arc<Mutex<AsyncTranslationState>>,
+    async_callback: Option<AsyncSnapshotCallback>,
+
+    // Background-loaded / synced lexicon hot-swap slot (ZERO main-thread disk IO!)
+    pending_lexicon: Arc<Mutex<Option<(StaticLexicon, Option<u64>)>>>,
+    sync_status_message: Arc<Mutex<String>>,
+    status_toast: Option<String>,
+}
+
+impl ImeRuntime {
+    /// Production initializer using standard macOS/user config & data directories.
+    /// Loads full Google 65k + CC-CEDICT lexicon asynchronously in background and starts
+    /// the scheduled official dictionary auto-sync timer.
+    pub fn new_default() -> Self {
+        let cfg_path = AppConfig::default_config_path();
+        let config = AppConfig::load_or_default(&cfg_path);
+        let db_path = AsyncStorage::default_db_path();
+        let storage = AsyncStorage::open_file(&db_path)
+            .unwrap_or_else(|_| AsyncStorage::open_in_memory().expect("in-memory sqlite"));
+
+        let mut themes = ThemeRegistry::with_builtins();
+        themes.reload_from_user_dirs();
+
+        let mut plugins = llime_plugin::PluginManager::with_builtins();
+        plugins.load_directory(&llime_plugin::PluginManager::default_plugins_dir());
+        let plugin_settings_path = llime_plugin::PluginManager::default_settings_path();
+        plugins.load_settings_file(&plugin_settings_path);
+
+        let rt = Self::build(
+            config,
+            Some(cfg_path),
+            Some(plugin_settings_path),
+            storage,
+            themes,
+            plugins,
+            true,
+        );
+        rt.spawn_background_lexicon_and_scheduler();
+        rt
+    }
+
+    /// Isolated in-memory initializer for automated tests & benchmarks (zero filesystem/network IO).
+    pub fn new_in_memory(config: AppConfig) -> Self {
+        let storage = AsyncStorage::open_in_memory().expect("in-memory sqlite");
+        let themes = ThemeRegistry::with_builtins();
+        let plugins = llime_plugin::PluginManager::with_builtins();
+        Self::build(config, None, None, storage, themes, plugins, false)
+    }
+
+    fn build(
+        config: AppConfig,
+        config_path: Option<PathBuf>,
+        plugin_settings_path: Option<PathBuf>,
+        storage: AsyncStorage,
+        themes: ThemeRegistry,
+        plugins: llime_plugin::PluginManager,
+        _enable_bg_sync: bool,
+    ) -> Self {
+        let mut engine = LanguageEngine::with_mock_data();
+        let mut vocab_keys = HashSet::new();
+
+        if let Ok(loaded) = storage.load_all() {
+            engine.overlay.load_stats(loaded.user_words);
+            for (p, n, c) in loaded.learned_bigrams {
+                engine.overlay.learned_bigrams.insert((p, n), c);
+            }
+            for v in loaded.vocab_entries {
+                vocab_keys.insert((v.source_word, v.target_lang));
+            }
+        }
+
+        let translator = Arc::new(TranslationCoordinator::new(config.network_enabled, plugins));
+        let tokio_rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("failed to start tokio background runtime");
+
+        Self {
+            config,
+            config_path,
+            plugin_settings_path,
+            engine,
+            storage,
+            themes,
+            translator,
+            tokio_rt,
+            preedit: String::new(),
+            preedit_cursor: 0,
+            source_candidates: Vec::new(),
+            selected_source_idx: 0,
+            target_language_focused: false,
+            selected_target_idx: 0,
+            expanded: false,
+            page: 0,
+            prev_committed_word: None,
+            pending_phrase_pinyin: String::new(),
+            pending_phrase_text: String::new(),
+            punct_state: PunctuationAndPairState::default(),
+            vocab_keys,
+            translation_gen: Arc::new(AtomicU64::new(0)),
+            async_translation: Arc::new(Mutex::new(AsyncTranslationState::Idle)),
+            async_callback: None,
+            pending_lexicon: Arc::new(Mutex::new(None)),
+            sync_status_message: Arc::new(Mutex::new("已就绪".to_string())),
+            status_toast: None,
+        }
+    }
+
+    fn spawn_background_lexicon_and_scheduler(&self) {
+        let pending = Arc::clone(&self.pending_lexicon);
+        let status_msg = Arc::clone(&self.sync_status_message);
+        let translator = Arc::clone(&self.translator);
+        let auto_sync = self.config.dict_auto_sync_enabled;
+        let interval_hours = self.config.dict_sync_interval_hours.max(1);
+        let last_sync = self.config.dict_last_sync_secs;
+        let google_url = self.config.dict_google_source_url.clone();
+        let cedict_url = self.config.dict_cedict_source_url.clone();
+
+        self.tokio_rt.spawn(async move {
+            // 1. Immediately hydrate bundled/cached Google 65k + CC-CEDICT off-thread (~230ms)
+            let (g_path, c_path) = resolve_dictionary_paths();
+            if g_path.is_some() || c_path.is_some() {
+                if let Ok(mut s) = status_msg.lock() {
+                    *s = "正在后台加载 Google 词库与双语词典...".to_string();
+                }
+                let lex = tokio::task::spawn_blocking(move || {
+                    StaticLexicon::load_with_external_dicts(g_path.as_deref(), c_path.as_deref())
+                })
+                .await;
+                if let Ok(loaded_lex) = lex {
+                    let count = loaded_lex.entries.len();
+                    let bi_count = loaded_lex.zh_to_en.len();
+                    if let Ok(mut slot) = pending.lock() {
+                        *slot = Some((loaded_lex, None));
+                    }
+                    if let Ok(mut s) = status_msg.lock() {
+                        *s = format!("已加载 {} 拼音词条 · {} 双语词条", count, bi_count);
+                    }
+                }
+            }
+
+            // 2. Periodic scheduled official dictionary sync (respects network_enabled gate)
+            if !auto_sync {
+                return;
+            }
+            let mut next_sync_due = last_sync.saturating_add(interval_hours * 3600);
+            loop {
+                let now = now_unix_secs();
+                if translator.is_network_enabled() && now >= next_sync_due {
+                    if let Ok(mut s) = status_msg.lock() {
+                        *s = "正在定时拉取 Google 官方拼音词库与 CC-CEDICT...".to_string();
+                    }
+                    let target_dir = default_dicts_dir();
+                    match sync_official_dictionaries(&google_url, &cedict_url, &target_dir).await {
+                        Ok((gp, cp)) => {
+                            let lex = tokio::task::spawn_blocking(move || {
+                                StaticLexicon::load_with_external_dicts(Some(&gp), Some(&cp))
+                            })
+                            .await;
+                            if let Ok(loaded_lex) = lex {
+                                let count = loaded_lex.entries.len();
+                                let bi_count = loaded_lex.zh_to_en.len();
+                                let synced_ts = now_unix_secs();
+                                if let Ok(mut slot) = pending.lock() {
+                                    *slot = Some((loaded_lex, Some(synced_ts)));
+                                }
+                                if let Ok(mut s) = status_msg.lock() {
+                                    *s = format!(
+                                        "定时同步成功：{} 词条 · {} 双语词条",
+                                        count, bi_count
+                                    );
+                                }
+                                next_sync_due = synced_ts.saturating_add(interval_hours * 3600);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut s) = status_msg.lock() {
+                                *s = format!("词库定时同步暂缓（保留本地词库）：{}", err);
+                            }
+                            // Retry after 1 hour on transient network failure
+                            next_sync_due = now.saturating_add(3600);
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
+
+    /// Manually trigger a background sync of Google official Pinyin + CC-CEDICT dictionaries.
+    pub fn trigger_dict_sync_now(&self) -> bool {
+        if !self.config.network_enabled {
+            if let Ok(mut s) = self.sync_status_message.lock() {
+                *s = "当前处于纯本地离线模式，请先开启联网开关".to_string();
+            }
+            return false;
+        }
+        let pending = Arc::clone(&self.pending_lexicon);
+        let status_msg = Arc::clone(&self.sync_status_message);
+        let google_url = self.config.dict_google_source_url.clone();
+        let cedict_url = self.config.dict_cedict_source_url.clone();
+
+        if let Ok(mut s) = status_msg.lock() {
+            *s = "正在拉取 Google 官方词库与 CC-CEDICT...".to_string();
+        }
+        self.tokio_rt.spawn(async move {
+            let target_dir = default_dicts_dir();
+            match sync_official_dictionaries(&google_url, &cedict_url, &target_dir).await {
+                Ok((gp, cp)) => {
+                    let lex = tokio::task::spawn_blocking(move || {
+                        StaticLexicon::load_with_external_dicts(Some(&gp), Some(&cp))
+                    })
+                    .await;
+                    if let Ok(loaded_lex) = lex {
+                        let count = loaded_lex.entries.len();
+                        let bi_count = loaded_lex.zh_to_en.len();
+                        let synced_ts = now_unix_secs();
+                        if let Ok(mut slot) = pending.lock() {
+                            *slot = Some((loaded_lex, Some(synced_ts)));
+                        }
+                        if let Ok(mut s) = status_msg.lock() {
+                            *s = format!("同步完成：{} 词条 · {} 双语词条", count, bi_count);
+                        }
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut s) = status_msg.lock() {
+                        *s = format!("拉取失败：{}", err);
+                    }
+                }
+            }
+        });
+        true
+    }
+
+    /// Atomically swap in any lexicon freshly loaded or synced on the background thread (O(1), non-blocking).
+    fn apply_pending_lexicon_if_ready(&mut self) {
+        if let Ok(mut guard) = self.pending_lexicon.try_lock() {
+            if let Some((new_lex, synced_ts)) = guard.take() {
+                self.engine.lexicon = new_lex;
+                if let Some(ts) = synced_ts {
+                    self.config.dict_last_sync_secs = ts;
+                    if let Some(ref p) = self.config_path {
+                        let _ = self.config.save(p);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn dict_stats(&mut self) -> DictStats {
+        self.apply_pending_lexicon_if_ready();
+        let msg = self
+            .sync_status_message
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        DictStats {
+            lexicon_entries: self.engine.lexicon.entries.len(),
+            bilingual_entries: self.engine.lexicon.zh_to_en.len(),
+            last_sync_secs: self.config.dict_last_sync_secs,
+            auto_sync_enabled: self.config.dict_auto_sync_enabled,
+            sync_interval_hours: self.config.dict_sync_interval_hours,
+            sync_status_message: msg,
+        }
+    }
+
+    pub fn set_async_callback(&mut self, cb: AsyncSnapshotCallback) {
+        self.async_callback = Some(cb);
+    }
+
+    pub fn clear_pending_auto_pair(&mut self) {
+        self.punct_state.clear_pending_pair();
+    }
+
+    /// Inject a platform-native on-device offline neural translation (e.g. Apple Translation.framework)
+    /// into the in-memory cache and refresh the active snapshot if the source word matches.
+    pub fn inject_external_translation(
+        &mut self,
+        source_text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        translation: &str,
+        provider_id: &str,
+    ) -> UiSnapshot {
+        let trimmed = translation.trim();
+        if !trimmed.is_empty() {
+            let phonetic = if target_lang.starts_with("zh") {
+                self.engine.chinese_to_pinyin(trimmed)
+            } else {
+                String::new()
+            };
+            let res = TranslationResult {
+                source_text: source_text.to_string(),
+                source_lang: source_lang.to_string(),
+                target_lang: target_lang.to_string(),
+                translations: vec![trimmed.to_string()],
+                ipa: phonetic,
+                pos: "phrase".to_string(),
+                meaning: String::new(),
+                example: String::new(),
+                polished: None,
+                grammar_note: None,
+                provider_id: provider_id.to_string(),
+                mode: self.config.translation_mode,
+                from_cache: false,
+                is_offline_fallback: false,
+            };
+            self.translator.insert_cached_translation(res.clone());
+            if self
+                .source_candidates
+                .get(self.selected_source_idx)
+                .map(|c| c.text == source_text)
+                .unwrap_or(false)
+            {
+                if let Ok(mut guard) = self.async_translation.lock() {
+                    *guard = AsyncTranslationState::Ready { result: res };
+                }
+            }
+        }
+        self.snapshot()
+    }
+
+    /// Process a single keystroke completely in memory (< 2ms typical, < 10ms hard budget).
+    pub fn handle_key(&mut self, ev: &KeyEvent) -> KeyResponse {
+        self.apply_pending_lexicon_if_ready();
+        self.status_toast = None;
+
+        // 1. Global shortcuts (always evaluated first, customizable)
+        if ev.matches_binding(&self.config.shortcuts.switch_language) {
+            return self.handle_switch_language();
+        }
+        if ev.matches_binding(&self.config.shortcuts.toggle_translation_mode) {
+            self.config.translation_mode = match self.config.translation_mode {
+                TranslationMode::Traditional => TranslationMode::Ai,
+                TranslationMode::Ai => TranslationMode::Traditional,
+            };
+            self.status_toast = Some(match (self.config.input_mode, self.config.translation_mode) {
+                (InputMode::English, TranslationMode::Traditional) => "Translation: Standard".to_string(),
+                (InputMode::English, TranslationMode::Ai) => "Translation: AI".to_string(),
+                (InputMode::Chinese, TranslationMode::Traditional) => "翻译模式：传统".to_string(),
+                (InputMode::Chinese, TranslationMode::Ai) => "翻译模式：AI".to_string(),
+            });
+            self.refresh_async_translation_if_needed();
+            return self.response(true, None, 0, 0);
+        }
+        if ev.matches_binding(&self.config.shortcuts.toggle_punctuation) {
+            self.config.chinese_full_width_punctuation =
+                !self.config.chinese_full_width_punctuation;
+            self.status_toast = Some(if self.config.chinese_full_width_punctuation {
+                "标点：中文全角".to_string()
+            } else {
+                "标点：英文半角".to_string()
+            });
+            return self.response(true, None, 0, 0);
+        }
+
+        // 2. Shortcuts & navigation active while composing
+        if !self.preedit.is_empty() {
+            // Shift+Tab -> Toggle Vocabulary Book bookmark for current word
+            if ev.matches_binding(&self.config.shortcuts.toggle_vocab_bookmark) {
+                self.toggle_current_vocab_bookmark();
+                return self.response(true, None, 0, 0);
+            }
+
+            // Tab -> Toggle between source candidates and target learning language candidates
+            if ev.matches_binding(&self.config.shortcuts.toggle_target_language) {
+                if self.is_learning_active() && self.current_translation_preview().is_some() {
+                    self.target_language_focused = !self.target_language_focused;
+                    self.selected_target_idx = 0;
+                    self.page = 0;
+                    return self.response(true, None, 0, 0);
+                }
+            }
+
+            // Expand/Collapse macOS-native-style candidate grid
+            if self.config.expandable_candidates_enabled
+                && ev.matches_binding(&self.config.shortcuts.toggle_expand_candidates)
+            {
+                self.expanded = !self.expanded;
+                return self.response(true, None, 0, 0);
+            }
+
+            match ev.key.as_str() {
+                "Escape" => {
+                    self.reset_composition();
+                    return self.response(true, None, 0, 0);
+                }
+                "Backspace" => {
+                    if self.preedit_cursor > 0 && self.preedit_cursor <= self.preedit.len() {
+                        self.preedit.remove(self.preedit_cursor - 1);
+                        self.preedit_cursor -= 1;
+                    }
+                    self.target_language_focused = false;
+                    self.selected_target_idx = 0;
+                    self.page = 0;
+                    if self.preedit.is_empty() {
+                        self.reset_composition();
+                    } else {
+                        self.recompute_candidates();
+                    }
+                    return self.response(true, None, 0, 0);
+                }
+                "Space" => {
+                    // English whole-sentence mode:
+                    // - When target translation is focused (after Tab), Space commits the translation.
+                    // - Otherwise, Space inserts a space into the English sentence (or accepts an explicitly
+                    //   highlighted completion + space) so users can type & translate full English sentences!
+                    if self.config.input_mode == InputMode::English && !self.target_language_focused {
+                        if self.selected_source_idx > 0 {
+                            if let Some(cand) = self.source_candidates.get(self.selected_source_idx).cloned() {
+                                self.preedit = format!("{} ", cand.text);
+                                self.preedit_cursor = self.preedit.len();
+                            }
+                        } else {
+                            let pos = self.preedit_cursor.min(self.preedit.len());
+                            self.preedit.insert(pos, ' ');
+                            self.preedit_cursor = pos + 1;
+                        }
+                        self.target_language_focused = false;
+                        self.selected_target_idx = 0;
+                        self.page = 0;
+                        self.recompute_candidates();
+                        return self.response(true, None, 0, 0);
+                    }
+                    return self.commit_selected();
+                }
+                "Return" | "Enter" => {
+                    // In English mode (or when target language is focused), Enter confirms the selected candidate!
+                    if self.target_language_focused || self.config.input_mode == InputMode::English {
+                        return self.commit_selected();
+                    }
+                    let raw = self.preedit.clone();
+                    self.reset_composition();
+                    self.punct_state.record_committed(&raw);
+                    return self.response(true, Some(raw), 0, 0);
+                }
+                "Left" => {
+                    // When at the first candidate (index 0) or already editing preedit,
+                    // move the Pinyin cursor left instead of wrapping to the last candidate!
+                    if !self.target_language_focused
+                        && (self.selected_source_idx == 0
+                            || self.preedit_cursor < self.preedit.len())
+                    {
+                        self.preedit_cursor = self.preedit_cursor.saturating_sub(1);
+                    } else {
+                        self.move_selection_clamped(-1);
+                    }
+                    return self.response(true, None, 0, 0);
+                }
+                "Right" => {
+                    // If editing mid-Pinyin, advance Pinyin cursor right until reaching the end;
+                    // once at the end of Pinyin, step right through candidates cleanly.
+                    if !self.target_language_focused && self.preedit_cursor < self.preedit.len() {
+                        self.preedit_cursor = (self.preedit_cursor + 1).min(self.preedit.len());
+                    } else {
+                        self.move_selection_clamped(1);
+                    }
+                    return self.response(true, None, 0, 0);
+                }
+                "Down" => {
+                    if self.expanded {
+                        let cols = self
+                            .themes
+                            .get(&self.config.active_theme_id)
+                            .layout
+                            .expanded_grid_columns as isize;
+                        self.move_selection_clamped(cols.max(1));
+                    } else if self.config.candidate_orientation == CandidateOrientation::Vertical {
+                        self.move_selection_clamped(1);
+                    } else {
+                        self.change_page(1);
+                    }
+                    return self.response(true, None, 0, 0);
+                }
+                "Up" => {
+                    if self.expanded {
+                        let cols = self
+                            .themes
+                            .get(&self.config.active_theme_id)
+                            .layout
+                            .expanded_grid_columns as isize;
+                        self.move_selection_clamped(-cols.max(1));
+                    } else if self.config.candidate_orientation == CandidateOrientation::Vertical {
+                        self.move_selection_clamped(-1);
+                    } else {
+                        self.change_page(-1);
+                    }
+                    return self.response(true, None, 0, 0);
+                }
+                "=" | "]" => {
+                    self.change_page(1);
+                    return self.response(true, None, 0, 0);
+                }
+                "-" | "[" => {
+                    self.change_page(-1);
+                    return self.response(true, None, 0, 0);
+                }
+                _ => {}
+            }
+
+            // Digit selection (1..=9), with natural inline-number support in English sentences (e.g. "I have 2 apples")
+            if !ev.ctrl && !ev.alt && !ev.cmd && ev.text.len() == 1 {
+                if let Some(ch) = ev.text.chars().next() {
+                    if let Some(d) = ch.to_digit(10) {
+                        if self.config.input_mode == InputMode::English && !self.target_language_focused {
+                            let abs_idx = if (1..=9).contains(&d) {
+                                Some(self.page * self.page_size() + (d - 1) as usize)
+                            } else {
+                                None
+                            };
+                            let prev_char = self.preedit.chars().last();
+                            let typing_number_inline = matches!(prev_char, Some(' ') | Some('0'..='9'));
+                            if let Some(idx) = abs_idx {
+                                if !typing_number_inline && idx < self.source_candidates.len() {
+                                    return self.commit_by_page_index((d - 1) as usize);
+                                }
+                            }
+                            let pos = self.preedit_cursor.min(self.preedit.len());
+                            self.preedit.insert(pos, ch);
+                            self.preedit_cursor = pos + 1;
+                            self.page = 0;
+                            self.recompute_candidates();
+                            return self.response(true, None, 0, 0);
+                        } else if (1..=9).contains(&d) {
+                            return self.commit_by_page_index((d - 1) as usize);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Not composing: handle Backspace for paired-deletion if auto-pair just inserted
+            if ev.key == "Backspace" && !ev.ctrl && !ev.alt && !ev.cmd {
+                if let PunctuationOutcome::DeleteAutoPair =
+                    self.punct_state.handle_backspace(self.config.auto_pair_enabled)
+                {
+                    return self.response(false, None, 0, 1);
+                }
+            }
+        }
+
+        if ev.cmd || ev.ctrl || ev.alt || ev.is_modifier_tap {
+            return self.response(false, None, 0, 0);
+        }
+
+        // 3. Printable character handling
+        if let Some(ch) = ev.text.chars().next() {
+            if ev.text.chars().count() == 1 {
+                // Support Microsoft & Sogou Shuangpin semicolon `;` = `ing` when composing
+                let is_shuangpin_semi = ch == ';'
+                    && !self.preedit.is_empty()
+                    && matches!(
+                        self.config.pinyin_scheme,
+                        PinyinScheme::Microsoft | PinyinScheme::Sogou
+                    );
+                if self.config.input_mode == InputMode::Chinese
+                    && (ch.is_ascii_alphabetic()
+                        || (ch == '\'' && !self.preedit.is_empty())
+                        || is_shuangpin_semi)
+                {
+                    if ch.is_ascii_uppercase() && self.preedit.is_empty() {
+                        self.punct_state.record_committed(&ev.text);
+                        return self.response(false, None, 0, 0);
+                    }
+                    let pos = self.preedit_cursor.min(self.preedit.len());
+                    self.preedit.insert(pos, ch.to_ascii_lowercase());
+                    self.preedit_cursor = pos + 1;
+                    self.target_language_focused = false;
+                    self.selected_target_idx = 0;
+                    self.page = 0;
+                    self.recompute_candidates();
+                    return self.response(true, None, 0, 0);
+                }
+
+                // English mode: full-sentence composition, candidate completion, `:emoji` search, typo tolerance & translation!
+                if self.config.input_mode == InputMode::English {
+                    if self.config.enable_english_candidates
+                        && (ch.is_ascii_alphabetic()
+                            || (ch == ':' && self.preedit.is_empty())
+                            || ((ch == '\'' || ch == '-' || ch == ',' || ch == '_') && !self.preedit.is_empty()))
+                    {
+                        let pos = self.preedit_cursor.min(self.preedit.len());
+                        self.preedit.insert(pos, ch);
+                        self.preedit_cursor = pos + 1;
+                        self.target_language_focused = false;
+                        self.selected_target_idx = 0;
+                        self.page = 0;
+                        self.recompute_candidates();
+                        return self.response(true, None, 0, 0);
+                    }
+                    // Punctuation while composing in English mode: commit selected English word + punctuation
+                    if !self.preedit.is_empty() && !ch.is_ascii_alphanumeric() {
+                        let committed = self.take_selected_commit_text();
+                        let punct_out = self.punct_state.handle_char(
+                            ch,
+                            false,
+                            false,
+                            self.config.auto_pair_enabled,
+                        );
+                        let mut combined = committed.unwrap_or_default();
+                        let mut move_left = 0u32;
+                        match punct_out {
+                            PunctuationOutcome::Insert {
+                                text,
+                                move_cursor_left,
+                            } => {
+                                combined.push_str(&text);
+                                move_left = move_cursor_left;
+                            }
+                            PunctuationOutcome::SkipClosing { closing } => {
+                                combined.push(closing);
+                            }
+                            _ => combined.push(ch),
+                        }
+                        return self.response(true, Some(combined), move_left, 0);
+                    }
+                    if !ch.is_ascii_alphanumeric() && !ch.is_whitespace() {
+                        return self.apply_punctuation_or_pair(ch, false);
+                    }
+                    self.punct_state.record_committed(&ev.text);
+                    return self.response(false, None, 0, 0);
+                }
+
+                if !self.preedit.is_empty() && !ch.is_ascii_alphanumeric() {
+                    let committed = self.take_selected_commit_text();
+                    let punct_out = self.punct_state.handle_char(
+                        ch,
+                        true,
+                        self.config.chinese_full_width_punctuation,
+                        self.config.auto_pair_enabled,
+                    );
+                    let mut combined = committed.unwrap_or_default();
+                    let mut move_left = 0u32;
+                    match punct_out {
+                        PunctuationOutcome::Insert {
+                            text,
+                            move_cursor_left,
+                        } => {
+                            combined.push_str(&text);
+                            move_left = move_cursor_left;
+                        }
+                        PunctuationOutcome::SkipClosing { closing } => {
+                            combined.push(closing);
+                        }
+                        _ => combined.push(ch),
+                    }
+                    return self.response(true, Some(combined), move_left, 0);
+                }
+
+                if !ch.is_ascii_alphanumeric() && !ch.is_whitespace() {
+                    return self.apply_punctuation_or_pair(ch, true);
+                }
+
+                self.punct_state.record_committed(&ev.text);
+            }
+        }
+
+        self.response(false, None, 0, 0)
+    }
+
+    fn apply_punctuation_or_pair(&mut self, ch: char, is_chinese: bool) -> KeyResponse {
+        match self.punct_state.handle_char(
+            ch,
+            is_chinese,
+            self.config.chinese_full_width_punctuation,
+            self.config.auto_pair_enabled,
+        ) {
+            PunctuationOutcome::Insert {
+                text,
+                move_cursor_left,
+            } => self.response(true, Some(text), move_cursor_left, 0),
+            PunctuationOutcome::SkipClosing { .. } => self.response(true, None, 0, 0),
+            PunctuationOutcome::DeleteAutoPair => self.response(false, None, 0, 1),
+            PunctuationOutcome::PassThrough => self.response(false, None, 0, 0),
+        }
+    }
+
+    fn handle_switch_language(&mut self) -> KeyResponse {
+        let mut commit_text = None;
+        if !self.preedit.is_empty() {
+            commit_text = Some(self.preedit.clone());
+            self.reset_composition();
+        }
+        self.config.input_mode = match self.config.input_mode {
+            InputMode::Chinese => InputMode::English,
+            InputMode::English => InputMode::Chinese,
+        };
+        self.status_toast = Some(match self.config.input_mode {
+            InputMode::Chinese => "中文".to_string(),
+            InputMode::English => "EN".to_string(),
+        });
+        self.response(true, commit_text, 0, 0)
+    }
+
+    fn active_source_lang(&self) -> &'static str {
+        match self.config.input_mode {
+            InputMode::Chinese => "zh-CN",
+            InputMode::English => "en",
+        }
+    }
+
+    fn active_target_lang(&self) -> &str {
+        match self.config.input_mode {
+            InputMode::Chinese => &self.config.learning_target_lang,
+            InputMode::English => &self.config.english_target_lang,
+        }
+    }
+
+    fn recompute_candidates(&mut self) {
+        let now = now_unix_secs();
+        self.source_candidates = match self.config.input_mode {
+            InputMode::Chinese => self.engine.query_chinese_with_scheme(
+                &self.preedit,
+                self.config.pinyin_scheme,
+                self.config.jianpin_enabled,
+                &self.config.fuzzy_pinyin,
+                self.prev_committed_word.as_deref(),
+                now,
+                36,
+            ),
+            InputMode::English => self.engine.query_english(&self.preedit, now, 36),
+        };
+        self.selected_source_idx = 0;
+        self.selected_target_idx = 0;
+        self.page = 0;
+        self.refresh_async_translation_if_needed();
+    }
+
+    fn refresh_async_translation_if_needed(&self) {
+        let gen_id = self.translation_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.is_learning_active() {
+            if let Ok(mut guard) = self.async_translation.lock() {
+                *guard = AsyncTranslationState::Idle;
+            }
+            return;
+        }
+        let Some(top) = self.source_candidates.get(self.selected_source_idx) else {
+            if let Ok(mut guard) = self.async_translation.lock() {
+                *guard = AsyncTranslationState::Idle;
+            }
+            return;
+        };
+        if top.kind == CandidateKind::Emoji {
+            if let Ok(mut guard) = self.async_translation.lock() {
+                *guard = AsyncTranslationState::Idle;
+            }
+            return;
+        }
+
+        let source_text = top.text.clone();
+        let source_lang = self.active_source_lang().to_string();
+        let target_lang = self.active_target_lang().to_string();
+        let mode = self.config.translation_mode;
+        let local_fallback = self.translator.translate_local_sync(
+            &self.engine,
+            &source_text,
+            &source_lang,
+            &target_lang,
+            mode,
+        );
+
+        // If local dictionary/cache already has an instant translation in Traditional mode, done!
+        if mode == TranslationMode::Traditional && local_fallback.is_some() {
+            if let Ok(mut guard) = self.async_translation.lock() {
+                *guard = AsyncTranslationState::Idle;
+            }
+            return;
+        }
+
+        // Offline mode: never dispatch network calls
+        if !self.config.network_enabled {
+            if let Ok(mut guard) = self.async_translation.lock() {
+                *guard = AsyncTranslationState::Idle;
+            }
+            return;
+        }
+
+        // Mark explicitly as Loading so UI shows deterministic "正在查询翻译..." indicator
+        if let Ok(mut guard) = self.async_translation.lock() {
+            *guard = AsyncTranslationState::Loading {
+                source_text: source_text.clone(),
+                gen_id,
+            };
+        }
+
+        let translator = Arc::clone(&self.translator);
+        let slot = Arc::clone(&self.async_translation);
+        let gen_counter = Arc::clone(&self.translation_gen);
+        let pinyin_map = Arc::clone(&self.engine.lexicon.zh_to_pinyin);
+        let cb = self.async_callback.clone();
+        let base_snapshot = self.snapshot();
+        let enable_ai_polish = self.config.enable_ai_polish_grammar;
+
+        self.tokio_rt.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            if gen_counter.load(Ordering::SeqCst) != gen_id {
+                return;
+            }
+            let res_opt = translator
+                .translate_async(local_fallback, &source_text, &source_lang, &target_lang, mode)
+                .await;
+            if gen_counter.load(Ordering::SeqCst) != gen_id {
+                return;
+            }
+
+            let mut snap = base_snapshot;
+            if let Some(mut res) = res_opt {
+                if !res.translations.is_empty() {
+                    if target_lang.starts_with("zh") && res.ipa.is_empty() {
+                        res.ipa = chinese_to_pinyin_from_map(&pinyin_map, &res.translations[0]);
+                    }
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = AsyncTranslationState::Ready {
+                            result: res.clone(),
+                        };
+                    }
+                    snap.translation_status = "ready".to_string();
+                    snap.translation_preview = Some(UiTranslationPreview {
+                        source_word: res.source_text.clone(),
+                        primary_translation: res.translations[0].clone(),
+                        all_translations: res.translations,
+                        ipa: res.ipa,
+                        pos: res.pos,
+                        meaning: res.meaning,
+                        example: res.example,
+                        polished: if enable_ai_polish { res.polished } else { None },
+                        grammar_note: if enable_ai_polish {
+                            res.grammar_note
+                        } else {
+                            None
+                        },
+                        provider_id: res.provider_id,
+                        is_offline_fallback: res.is_offline_fallback,
+                    });
+                } else {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = AsyncTranslationState::NotFound {
+                            source_text: source_text.clone(),
+                            gen_id,
+                        };
+                    }
+                    snap.translation_status = "not_found".to_string();
+                    snap.translation_preview = None;
+                }
+            } else {
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = AsyncTranslationState::NotFound {
+                        source_text: source_text.clone(),
+                        gen_id,
+                    };
+                }
+                snap.translation_status = "not_found".to_string();
+                snap.translation_preview = None;
+            }
+
+            if let Some(callback) = cb {
+                callback(snap);
+            }
+        });
+    }
+
+    fn is_learning_active(&self) -> bool {
+        let target = self.active_target_lang();
+        self.config.enable_bilingual_input
+            && !target.is_empty()
+            && !target.eq_ignore_ascii_case("none")
+    }
+
+    /// Resolve current translation preview AND deterministic status string.
+    fn resolve_translation(&self) -> (Option<UiTranslationPreview>, String) {
+        if !self.is_learning_active() {
+            return (None, "disabled".to_string());
+        }
+        let Some(cand) = self.source_candidates.get(self.selected_source_idx) else {
+            return (None, "disabled".to_string());
+        };
+        if cand.kind == CandidateKind::Emoji {
+            return (None, "disabled".to_string());
+        }
+
+        // 1. Check async enriched / loading / not_found state
+        let cur_gen = self.translation_gen.load(Ordering::SeqCst);
+        if let Ok(guard) = self.async_translation.lock() {
+            match &*guard {
+                AsyncTranslationState::Ready { result, .. }
+                    if result.source_text == cand.text && !result.translations.is_empty() =>
+                {
+                    let phonetic = if result.ipa.is_empty()
+                        && self.active_target_lang().starts_with("zh")
+                    {
+                        self.engine.chinese_to_pinyin(&result.translations[0])
+                    } else {
+                        result.ipa.clone()
+                    };
+                    return (
+                        Some(UiTranslationPreview {
+                            source_word: result.source_text.clone(),
+                            primary_translation: result.translations[0].clone(),
+                            all_translations: result.translations.clone(),
+                            ipa: phonetic,
+                            pos: result.pos.clone(),
+                            meaning: result.meaning.clone(),
+                            example: result.example.clone(),
+                            polished: if self.config.enable_ai_polish_grammar {
+                                result.polished.clone()
+                            } else {
+                                None
+                            },
+                            grammar_note: if self.config.enable_ai_polish_grammar {
+                                result.grammar_note.clone()
+                            } else {
+                                None
+                            },
+                            provider_id: result.provider_id.clone(),
+                            is_offline_fallback: result.is_offline_fallback,
+                        }),
+                        "ready".to_string(),
+                    );
+                }
+                AsyncTranslationState::Loading { source_text, gen_id }
+                    if source_text == &cand.text && *gen_id == cur_gen =>
+                {
+                    return (None, "loading".to_string());
+                }
+                AsyncTranslationState::NotFound { source_text, gen_id }
+                    if source_text == &cand.text && *gen_id == cur_gen =>
+                {
+                    return (None, "not_found".to_string());
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Synchronous local bilingual dictionary lookup (<0.05ms, covers 100k+ CC-CEDICT + English core)
+        if let Some(tr) = self.translator.translate_local_sync(
+            &self.engine,
+            &cand.text,
+            self.active_source_lang(),
+            self.active_target_lang(),
+            self.config.translation_mode,
+        ) {
+            if !tr.translations.is_empty() {
+                return (
+                    Some(UiTranslationPreview {
+                        source_word: tr.source_text,
+                        primary_translation: tr.translations[0].clone(),
+                        all_translations: tr.translations,
+                        ipa: tr.ipa,
+                        pos: tr.pos,
+                        meaning: tr.meaning,
+                        example: tr.example,
+                        polished: None,
+                        grammar_note: None,
+                        provider_id: tr.provider_id,
+                        is_offline_fallback: tr.is_offline_fallback,
+                    }),
+                    "ready".to_string(),
+                );
+            }
+        }
+
+        if self.config.network_enabled {
+            (None, "not_found".to_string())
+        } else {
+            (None, "offline_not_found".to_string())
+        }
+    }
+
+    fn current_translation_preview(&self) -> Option<UiTranslationPreview> {
+        self.resolve_translation().0
+    }
+
+    fn toggle_current_vocab_bookmark(&mut self) {
+        let is_en = self.config.input_mode == InputMode::English;
+        let Some(preview) = self.current_translation_preview() else {
+            self.status_toast = Some(if is_en {
+                "No translation to save".to_string()
+            } else {
+                "当前词条暂无可收藏释义".to_string()
+            });
+            return;
+        };
+        let source_lang = self.active_source_lang().to_string();
+        let target_lang = self.active_target_lang().to_string();
+        let key = (preview.source_word.clone(), target_lang.clone());
+
+        if self.vocab_keys.contains(&key) {
+            self.vocab_keys.remove(&key);
+            self.storage
+                .delete_vocab_async(preview.source_word, target_lang);
+            self.status_toast = Some(if is_en {
+                "Removed from Vocabulary ☆".to_string()
+            } else {
+                "已从生词本移除 ☆".to_string()
+            });
+        } else {
+            let target_word = if self.target_language_focused {
+                preview
+                    .all_translations
+                    .get(self.selected_target_idx)
+                    .cloned()
+                    .unwrap_or_else(|| preview.primary_translation.clone())
+            } else {
+                preview.primary_translation.clone()
+            };
+            self.vocab_keys.insert(key);
+            self.storage.upsert_vocab_async(VocabEntry {
+                source_word: preview.source_word,
+                target_word,
+                source_lang,
+                target_lang,
+                ipa: preview.ipa,
+                pos: preview.pos,
+                meaning: preview.meaning,
+                example: preview.example,
+                added_at_secs: now_unix_secs(),
+                review_count: 0,
+            });
+            self.status_toast = Some(if is_en {
+                "Saved to Vocabulary ★".to_string()
+            } else {
+                "已加入生词本 ★".to_string()
+            });
+        }
+    }
+
+    /// Clamped candidate selection movement (never silently wraps from index 0 to the end).
+    fn move_selection_clamped(&mut self, delta: isize) {
+        let total = self.active_candidate_total();
+        if total == 0 {
+            return;
+        }
+        let max_idx = (total - 1) as isize;
+        let page_size = self.page_size();
+        if self.target_language_focused {
+            let next = (self.selected_target_idx as isize + delta).clamp(0, max_idx) as usize;
+            self.selected_target_idx = next;
+            self.page = next / page_size;
+        } else {
+            let next = (self.selected_source_idx as isize + delta).clamp(0, max_idx) as usize;
+            if next != self.selected_source_idx {
+                self.selected_source_idx = next;
+                self.page = next / page_size;
+                self.refresh_async_translation_if_needed();
+            }
+        }
+    }
+
+    fn change_page(&mut self, delta: isize) {
+        let total = self.active_candidate_total();
+        if total == 0 {
+            return;
+        }
+        let page_size = self.page_size();
+        let total_pages = total.div_ceil(page_size);
+        let next_page = (self.page as isize + delta).clamp(0, (total_pages as isize) - 1) as usize;
+        self.page = next_page;
+        let first_on_page = next_page * page_size;
+        if self.target_language_focused {
+            self.selected_target_idx = first_on_page.min(total - 1);
+        } else {
+            self.selected_source_idx = first_on_page.min(total - 1);
+            self.refresh_async_translation_if_needed();
+        }
+    }
+
+    fn commit_selected(&mut self) -> KeyResponse {
+        let committed = self.take_selected_commit_text();
+        self.response(true, committed, 0, 0)
+    }
+
+    fn commit_by_page_index(&mut self, idx_on_page: usize) -> KeyResponse {
+        let abs_idx = self.page * self.page_size() + idx_on_page;
+        if self.target_language_focused {
+            let count = self
+                .current_translation_preview()
+                .map(|p| p.all_translations.len())
+                .unwrap_or(0);
+            if abs_idx >= count {
+                return self.response(true, None, 0, 0);
+            }
+            self.selected_target_idx = abs_idx;
+        } else {
+            if abs_idx >= self.source_candidates.len() {
+                return self.response(true, None, 0, 0);
+            }
+            self.selected_source_idx = abs_idx;
+        }
+        self.commit_selected()
+    }
+
+    fn take_selected_commit_text(&mut self) -> Option<String> {
+        let now = now_unix_secs();
+        if self.target_language_focused {
+            if let Some(preview) = self.current_translation_preview() {
+                let chosen = preview
+                    .all_translations
+                    .get(self.selected_target_idx)
+                    .cloned()
+                    .unwrap_or(preview.primary_translation.clone());
+                if self.config.enable_vocab_book {
+                    let target_lang = self.active_target_lang().to_string();
+                    let key = (preview.source_word.clone(), target_lang.clone());
+                    if !self.vocab_keys.contains(&key) {
+                        self.vocab_keys.insert(key);
+                        self.storage.upsert_vocab_async(VocabEntry {
+                            source_word: preview.source_word.clone(),
+                            target_word: chosen.clone(),
+                            source_lang: self.active_source_lang().to_string(),
+                            target_lang,
+                            ipa: preview.ipa,
+                            pos: preview.pos,
+                            meaning: preview.meaning,
+                            example: preview.example,
+                            added_at_secs: now,
+                            review_count: 0,
+                        });
+                    }
+                }
+                self.punct_state.record_committed(&chosen);
+                self.reset_composition();
+                return Some(chosen);
+            }
+        }
+
+        if let Some(cand) = self.source_candidates.get(self.selected_source_idx).cloned() {
+            let is_special_kind = matches!(
+                cand.kind,
+                CandidateKind::Emoji | CandidateKind::Stroke
+            );
+            if !is_special_kind {
+                let prev = self.prev_committed_word.clone();
+                let stats = self
+                    .engine
+                    .record_commit(&cand.pinyin, &cand.text, prev.as_deref(), now);
+                self.storage.record_word_async(stats);
+                if let Some(ref p) = prev {
+                    self.storage
+                        .record_bigram_async(p.clone(), cand.text.clone());
+                }
+            }
+
+            let clean_preedit = self.preedit.replace('\'', "");
+            let remaining_pinyin = if !is_special_kind
+                && cand.kind != CandidateKind::English
+                && clean_preedit.starts_with(&cand.pinyin)
+                && cand.pinyin.len() < clean_preedit.len()
+            {
+                Some(clean_preedit[cand.pinyin.len()..].to_string())
+            } else {
+                None
+            };
+
+            if let Some(rem) = remaining_pinyin {
+                self.pending_phrase_pinyin.push_str(&cand.pinyin);
+                self.pending_phrase_text.push_str(&cand.text);
+                self.prev_committed_word = Some(cand.text.clone());
+                self.punct_state.record_committed(&cand.text);
+                self.preedit = rem;
+                self.preedit_cursor = self.preedit.len();
+                self.target_language_focused = false;
+                self.recompute_candidates();
+                return Some(cand.text);
+            } else if !self.pending_phrase_text.is_empty() {
+                self.pending_phrase_pinyin.push_str(&cand.pinyin);
+                self.pending_phrase_text.push_str(&cand.text);
+                if !is_special_kind && cand.kind != CandidateKind::English {
+                    let coined = self.engine.record_commit(
+                        &self.pending_phrase_pinyin,
+                        &self.pending_phrase_text,
+                        None,
+                        now,
+                    );
+                    self.storage.record_word_async(coined);
+                }
+                self.pending_phrase_pinyin.clear();
+                self.pending_phrase_text.clear();
+            }
+
+            if !is_special_kind {
+                self.prev_committed_word = Some(cand.text.clone());
+            }
+            self.punct_state.record_committed(&cand.text);
+            self.reset_composition();
+            return Some(cand.text);
+        }
+
+        let raw = self.preedit.clone();
+        self.reset_composition();
+        if raw.is_empty() { None } else { Some(raw) }
+    }
+
+    pub fn reset_composition(&mut self) {
+        self.preedit.clear();
+        self.preedit_cursor = 0;
+        self.source_candidates.clear();
+        self.selected_source_idx = 0;
+        self.target_language_focused = false;
+        self.selected_target_idx = 0;
+        self.expanded = false;
+        self.page = 0;
+        self.pending_phrase_pinyin.clear();
+        self.pending_phrase_text.clear();
+        self.translation_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.async_translation.lock() {
+            *guard = AsyncTranslationState::Idle;
+        }
+    }
+
+    pub fn toggle_expand_candidates(&mut self) -> UiSnapshot {
+        if self.config.expandable_candidates_enabled && !self.preedit.is_empty() {
+            self.expanded = !self.expanded;
+        }
+        self.snapshot()
+    }
+
+    pub fn select_candidate_by_index(&mut self, abs_idx: usize) -> KeyResponse {
+        if self.target_language_focused {
+            self.selected_target_idx = abs_idx;
+        } else if abs_idx < self.source_candidates.len() {
+            self.selected_source_idx = abs_idx;
+        }
+        self.commit_selected()
+    }
+
+    fn page_size(&self) -> usize {
+        let theme = self.themes.get(&self.config.active_theme_id);
+        if self.expanded {
+            (theme.layout.expanded_grid_columns * theme.layout.expanded_grid_max_rows).max(12)
+        } else {
+            theme.layout.max_candidates_per_page.max(1)
+        }
+    }
+
+    fn active_candidate_total(&self) -> usize {
+        if self.target_language_focused {
+            self.current_translation_preview()
+                .map(|p| p.all_translations.len())
+                .unwrap_or(0)
+        } else {
+            self.source_candidates.len()
+        }
+    }
+
+    pub fn snapshot(&self) -> UiSnapshot {
+        let (preview, translation_status) = self.resolve_translation();
+        let active_target = self.active_target_lang().to_string();
+        let is_current_in_vocab = preview
+            .as_ref()
+            .map(|p| self.vocab_keys.contains(&(p.source_word.clone(), active_target.clone())))
+            .unwrap_or(false);
+
+        let page_size = self.page_size();
+        let (all_count, selected_abs, ui_cands) = if self.target_language_focused {
+            if let Some(ref p) = preview {
+                let total = p.all_translations.len();
+                let start = self.page * page_size;
+                let end = (start + page_size).min(total);
+                let list = p.all_translations[start..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tr)| {
+                        let annotation = if active_target.starts_with("zh") {
+                            self.engine.chinese_to_pinyin(tr)
+                        } else if i == 0 && !p.ipa.is_empty() {
+                            p.ipa.clone()
+                        } else {
+                            p.pos.clone()
+                        };
+                        UiCandidate {
+                            index: i + 1,
+                            text: tr.clone(),
+                            annotation,
+                            is_target_language: true,
+                            is_in_vocab: is_current_in_vocab,
+                        }
+                    })
+                    .collect();
+                (total, self.selected_target_idx.saturating_sub(start), list)
+            } else {
+                (0, 0, Vec::new())
+            }
+        } else {
+            let total = self.source_candidates.len();
+            let start = self.page * page_size;
+            let end = (start + page_size).min(total);
+            let list = self.source_candidates[start..end]
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let in_v = self
+                        .vocab_keys
+                        .contains(&(c.text.clone(), active_target.clone()));
+                    let annotation = if c.kind == CandidateKind::Stroke {
+                        self.engine.chinese_to_pinyin(&c.text)
+                    } else {
+                        String::new()
+                    };
+                    UiCandidate {
+                        index: i + 1,
+                        text: c.text.clone(),
+                        annotation,
+                        is_target_language: false,
+                        is_in_vocab: in_v,
+                    }
+                })
+                .collect();
+            (total, self.selected_source_idx.saturating_sub(start), list)
+        };
+
+        let total_pages = all_count.max(1).div_ceil(page_size);
+        let show_learning_card = preview.is_some()
+            && (self.target_language_focused || self.config.enable_aux_learning_info);
+
+        let (display_preedit, display_preedit_cursor) = if self.preedit.is_empty() {
+            (String::new(), 0)
+        } else if self.config.input_mode == InputMode::English {
+            (self.preedit.clone(), self.preedit_cursor.min(self.preedit.len()))
+        } else {
+            self.engine.format_preedit_with_scheme(
+                &self.preedit,
+                self.preedit_cursor,
+                self.config.pinyin_scheme,
+            )
+        };
+
+        UiSnapshot {
+            visible: !self.preedit.is_empty() || self.status_toast.is_some(),
+            preedit: self.preedit.clone(),
+            display_preedit,
+            preedit_cursor: self.preedit_cursor,
+            display_preedit_cursor,
+            input_mode: self.config.input_mode,
+            source_lang: self.active_source_lang().to_string(),
+            translation_mode: self.config.translation_mode,
+            learning_target_lang: active_target,
+            target_language_focused: self.target_language_focused,
+            expanded: self.expanded,
+            orientation: self.config.candidate_orientation,
+            candidates: ui_cands,
+            all_candidate_count: all_count,
+            selected_index: selected_abs,
+            page: self.page,
+            total_pages,
+            translation_preview: preview,
+            translation_status,
+            pinyin_scheme: self.config.pinyin_scheme,
+            show_learning_card,
+            is_current_in_vocab,
+            network_enabled: self.config.network_enabled,
+            active_theme_id: self.config.active_theme_id.clone(),
+            status_toast: self.status_toast.clone(),
+            tab_shortcut_label: self.config.shortcuts.toggle_target_language.clone(),
+            vocab_shortcut_label: self.config.shortcuts.toggle_vocab_bookmark.clone(),
+        }
+    }
+
+    fn response(
+        &self,
+        handled: bool,
+        commit_text: Option<String>,
+        move_cursor_left: u32,
+        delete_forward: u32,
+    ) -> KeyResponse {
+        KeyResponse {
+            handled,
+            commit_text,
+            move_cursor_left,
+            delete_forward,
+            snapshot: self.snapshot(),
+        }
+    }
+
+    // --- Settings / Preferences Management APIs ---
+
+    pub fn update_config(&mut self, new_cfg: AppConfig) {
+        self.translator.set_network_enabled(new_cfg.network_enabled);
+        let disabling_en_cands = new_cfg.input_mode == InputMode::English
+            && !new_cfg.enable_english_candidates
+            && !self.preedit.is_empty();
+        self.config = new_cfg;
+        if disabling_en_cands {
+            self.reset_composition();
+        }
+        if let Some(ref p) = self.config_path {
+            let _ = self.config.save(p);
+        }
+    }
+
+    pub fn update_shortcuts(&mut self, shortcuts: ShortcutConfig) {
+        self.config.shortcuts = shortcuts;
+        if let Some(ref p) = self.config_path {
+            let _ = self.config.save(p);
+        }
+    }
+
+    pub fn active_theme(&self) -> &ThemeDefinition {
+        self.themes.get(&self.config.active_theme_id)
+    }
+
+    pub fn list_themes(&self) -> Vec<ThemeMeta> {
+        self.themes.list()
+    }
+
+    pub fn list_themes_full(&self) -> Vec<ThemeDefinition> {
+        self.themes.list_definitions()
+    }
+
+    pub fn themes_dir_path(&self) -> String {
+        let dir = ThemeRegistry::default_user_themes_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        dir.to_string_lossy().to_string()
+    }
+
+    pub fn reload_themes(&mut self) -> Vec<ThemeDefinition> {
+        self.themes.reload_from_user_dirs();
+        if !self.themes.contains(&self.config.active_theme_id) {
+            self.config.active_theme_id = "default".to_string();
+            if let Some(ref p) = self.config_path {
+                let _ = self.config.save(p);
+            }
+        }
+        self.themes.list_definitions()
+    }
+
+    pub fn import_theme_from_path(&mut self, src_path: &str) -> Result<ThemeMeta, String> {
+        let user_dir = ThemeRegistry::default_user_themes_dir();
+        self.themes
+            .import_from_path(std::path::Path::new(src_path), &user_dir)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn save_custom_theme(&mut self, theme: ThemeDefinition) -> Result<ThemeMeta, String> {
+        let user_dir = ThemeRegistry::default_user_themes_dir();
+        self.themes
+            .save_custom_theme(theme, &user_dir)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_theme(&mut self, theme_id: &str) -> Result<(), String> {
+        let user_dir = ThemeRegistry::default_user_themes_dir();
+        self.themes
+            .delete_theme(theme_id, &user_dir)
+            .map_err(|e| e.to_string())?;
+        if self.config.active_theme_id == theme_id {
+            self.config.active_theme_id = "default".to_string();
+            if let Some(ref p) = self.config_path {
+                let _ = self.config.save(p);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn export_theme_archive(&self, theme_id: &str, dest_path: &str) -> Result<(), String> {
+        self.themes
+            .export_to_archive(theme_id, std::path::Path::new(dest_path))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn list_plugins(&self) -> Vec<PluginManifest> {
+        self.translator
+            .plugins()
+            .read()
+            .map(|pm| pm.list().to_vec())
+            .unwrap_or_default()
+    }
+
+    pub fn set_plugin_enabled(&self, plugin_id: &str, enabled: bool) -> bool {
+        let changed = self
+            .translator
+            .plugins()
+            .write()
+            .map(|mut pm| {
+                let ok = pm.set_enabled(plugin_id, enabled);
+                if ok {
+                    if let Some(ref sp) = self.plugin_settings_path {
+                        let _ = pm.save_settings_file(sp);
+                    }
+                }
+                ok
+            })
+            .unwrap_or(false);
+        changed
+    }
+
+    pub fn set_plugin_secret(&self, plugin_id: &str, key: &str, value: &str) {
+        if let Ok(mut pm) = self.translator.plugins().write() {
+            pm.set_plugin_secret(plugin_id, key, value);
+            if let Some(ref sp) = self.plugin_settings_path {
+                let _ = pm.save_settings_file(sp);
+            }
+        }
+    }
+
+    /// Reload config, themes, plugin states/secrets, and user SQLite overlay from disk.
+    /// Used for instant cross-process synchronization between the standalone Preferences app
+    /// and the background IMK daemon without restarting either process.
+    pub fn reload_from_disk(&mut self) {
+        self.apply_pending_lexicon_if_ready();
+
+        let prev_sync_secs = self.config.dict_last_sync_secs;
+        let live_input_mode = self.config.input_mode;
+        if let Some(ref cfg_path) = self.config_path {
+            let mut new_cfg = AppConfig::load_or_default(cfg_path);
+            // Preserve the live IMK typing session's ZH/EN mode (toggled in-memory via Shift)
+            // so editing settings in the standalone Preferences app never resets the user's mode.
+            new_cfg.input_mode = live_input_mode;
+            self.translator.set_network_enabled(new_cfg.network_enabled);
+            let disabling_en_cands = new_cfg.input_mode == InputMode::English
+                && !new_cfg.enable_english_candidates
+                && !self.preedit.is_empty();
+            self.config = new_cfg;
+            if disabling_en_cands {
+                self.reset_composition();
+            }
+        }
+
+        // Reload themes from user dirs and ensure active_theme_id remains valid
+        self.themes.reload_from_user_dirs();
+        if !self.themes.contains(&self.config.active_theme_id) {
+            self.config.active_theme_id = "default".to_string();
+        }
+
+        // Reload plugins & persisted enabled/secret overrides
+        if let Some(ref sp) = self.plugin_settings_path {
+            if let Ok(mut pm) = self.translator.plugins().write() {
+                pm.reload_from_disk(&llime_plugin::PluginManager::default_plugins_dir(), sp);
+            }
+        }
+
+        // Reload SQLite user overlay (Gboard imports, vocab bookmarks, learned bigrams)
+        if let Ok(loaded) = self.storage.load_all() {
+            self.engine.overlay.load_stats(loaded.user_words);
+            self.engine.overlay.learned_bigrams.clear();
+            for (p, n, c) in loaded.learned_bigrams {
+                self.engine.overlay.learned_bigrams.insert((p, n), c);
+            }
+            self.vocab_keys.clear();
+            for v in loaded.vocab_entries {
+                self.vocab_keys.insert((v.source_word, v.target_lang));
+            }
+        }
+
+        // If the Preferences process synced newer official dictionaries, hydrate them off-thread
+        if self.config.dict_last_sync_secs > prev_sync_secs {
+            let pending = Arc::clone(&self.pending_lexicon);
+            let status_msg = Arc::clone(&self.sync_status_message);
+            self.tokio_rt.spawn(async move {
+                let (g_path, c_path) = resolve_dictionary_paths();
+                if g_path.is_some() || c_path.is_some() {
+                    let lex = tokio::task::spawn_blocking(move || {
+                        StaticLexicon::load_with_external_dicts(
+                            g_path.as_deref(),
+                            c_path.as_deref(),
+                        )
+                    })
+                    .await;
+                    if let Ok(loaded_lex) = lex {
+                        let count = loaded_lex.entries.len();
+                        let bi_count = loaded_lex.zh_to_en.len();
+                        if let Ok(mut slot) = pending.lock() {
+                            *slot = Some((loaded_lex, None));
+                        }
+                        if let Ok(mut s) = status_msg.lock() {
+                            *s = format!("已同步 {} 拼音词条 · {} 双语词条", count, bi_count);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn list_vocab(&self) -> Vec<VocabEntry> {
+        self.storage.list_vocab().unwrap_or_default()
+    }
+
+    pub fn export_vocab_anki(&self) -> String {
+        export_vocab_anki_tsv(&self.list_vocab())
+    }
+
+    pub fn export_vocab_csv(&self) -> String {
+        export_vocab_csv(&self.list_vocab())
+    }
+
+    pub fn import_gboard_tsv(&mut self, content: &str) -> usize {
+        let now = now_unix_secs();
+        let entries = self.storage.import_gboard_tsv_async(content, now);
+        let count = entries.len();
+        self.engine.overlay.load_gboard_entries(&entries, now);
+        count
+    }
+
+    pub fn export_gboard_tsv(&self) -> String {
+        self.storage.export_gboard_tsv().unwrap_or_default()
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_char(c: &str) -> KeyEvent {
+        KeyEvent {
+            key: c.to_string(),
+            text: c.to_string(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+            cmd: false,
+            is_modifier_tap: false,
+        }
+    }
+
+    fn key_special(name: &str, shift: bool, ctrl: bool) -> KeyEvent {
+        KeyEvent {
+            key: name.to_string(),
+            text: String::new(),
+            shift,
+            ctrl,
+            alt: false,
+            cmd: false,
+            is_modifier_tap: name == "Shift",
+        }
+    }
+
+    #[test]
+    fn bilingual_tab_toggle_ipa_and_shift_tab_vocab_bookmark_flow() {
+        let mut rt = ImeRuntime::new_in_memory(AppConfig::default());
+        assert!(rt.config.enable_bilingual_input);
+        assert!(!rt.config.enable_aux_learning_info);
+        assert!(!rt.config.enable_vocab_book);
+        assert!(!rt.config.enable_ai_polish_grammar);
+
+        for ch in ["x", "u", "e", "x", "i"] {
+            let r = rt.handle_key(&key_char(ch));
+            assert!(r.handled);
+        }
+        let snap1 = rt.snapshot();
+        assert_eq!(snap1.candidates[0].text, "学习");
+        assert_eq!(snap1.translation_status, "ready");
+        assert!(!snap1.target_language_focused);
+        assert!(!snap1.show_learning_card);
+        assert_eq!(
+            snap1.translation_preview.as_ref().unwrap().primary_translation,
+            "study"
+        );
+
+        // Press Tab -> switch to English candidates & show IPA/phonetics!
+        let r_tab1 = rt.handle_key(&key_special("Tab", false, false));
+        assert!(r_tab1.handled);
+        assert!(r_tab1.snapshot.target_language_focused);
+        assert!(r_tab1.snapshot.show_learning_card);
+        assert_eq!(r_tab1.snapshot.candidates[0].text, "study");
+        assert_eq!(
+            r_tab1.snapshot.translation_preview.as_ref().unwrap().ipa,
+            "/ˈstʌdi/"
+        );
+
+        // Press Shift+Tab -> Add to Vocabulary Book!
+        let r_add = rt.handle_key(&key_special("Tab", true, false));
+        assert!(r_add.snapshot.is_current_in_vocab);
+        rt.storage.flush();
+        assert_eq!(rt.list_vocab().len(), 1);
+        assert_eq!(rt.list_vocab()[0].target_word, "study");
+
+        // Press Shift+Tab again -> Remove from Vocabulary Book!
+        let r_rem = rt.handle_key(&key_special("Tab", true, false));
+        assert!(!r_rem.snapshot.is_current_in_vocab);
+        rt.storage.flush();
+        assert!(rt.list_vocab().is_empty());
+
+        // Press Tab again -> Switch back to Chinese candidates!
+        let r_tab2 = rt.handle_key(&key_special("Tab", false, false));
+        assert!(!r_tab2.snapshot.target_language_focused);
+        assert_eq!(r_tab2.snapshot.candidates[0].text, "学习");
+
+        // Press Tab once more & Space -> Commit English "study"!
+        rt.handle_key(&key_special("Tab", false, false));
+        let r_commit = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(r_commit.commit_text.as_deref(), Some("study"));
+    }
+
+    #[test]
+    fn left_at_first_candidate_moves_pinyin_cursor_for_mid_editing() {
+        let mut rt = ImeRuntime::new_in_memory(AppConfig::default());
+        // Type "zongguo" (missing 'h' in zhong)
+        for ch in ["z", "o", "n", "g", "g", "u", "o"] {
+            rt.handle_key(&key_char(ch));
+        }
+        assert_eq!(rt.snapshot().selected_index, 0);
+        assert_eq!(rt.snapshot().preedit_cursor, 7);
+
+        // Press Left 6 times -> MUST stay at candidate 0 and move preedit_cursor to 1 (right after 'z')!
+        for _ in 0..6 {
+            rt.handle_key(&key_special("Left", false, false));
+        }
+        let s = rt.snapshot();
+        assert_eq!(s.selected_index, 0);
+        assert_eq!(s.preedit_cursor, 1);
+
+        // Insert 'h' at cursor -> becomes "zhongguo" -> "中国"
+        rt.handle_key(&key_char("h"));
+        let s2 = rt.snapshot();
+        assert_eq!(s2.preedit, "zhongguo");
+        assert_eq!(s2.display_preedit, "zhong guo");
+        assert_eq!(s2.preedit_cursor, 2);
+        assert_eq!(s2.candidates[0].text, "中国");
+
+        // Press Right back to end of preedit, then Right again moves to candidate #2 (index 1)
+        for _ in 0..6 {
+            rt.handle_key(&key_special("Right", false, false));
+        }
+        assert_eq!(rt.snapshot().preedit_cursor, 8);
+        assert_eq!(rt.snapshot().selected_index, 0);
+
+        rt.handle_key(&key_special("Right", false, false));
+        assert_eq!(rt.snapshot().selected_index, 1);
+
+        // Press Left -> returns to candidate 0 (not preedit yet)
+        rt.handle_key(&key_special("Left", false, false));
+        assert_eq!(rt.snapshot().selected_index, 0);
+        assert_eq!(rt.snapshot().preedit_cursor, 8);
+
+        // Press Left again at candidate 0 -> enters Pinyin cursor editing!
+        rt.handle_key(&key_special("Left", false, false));
+        assert_eq!(rt.snapshot().selected_index, 0);
+        assert_eq!(rt.snapshot().preedit_cursor, 7);
+    }
+
+    #[test]
+    fn translation_status_reports_offline_not_found_explicitly() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+        // "我来试试" hits curated idiomatic phrasebook -> "Let me try" (NEVER awkward word-by-word!)
+        for ch in ["w", "o", "l", "a", "i", "s", "h", "i", "s", "h", "i"] {
+            rt.handle_key(&key_char(ch));
+        }
+        let s_idiom = rt.snapshot();
+        assert_eq!(s_idiom.candidates[0].text, "我来试试");
+        assert_eq!(s_idiom.translation_status, "ready");
+        assert_eq!(
+            s_idiom.translation_preview.as_ref().unwrap().primary_translation,
+            "Let me try"
+        );
+
+        // Novel unindexed sentence offline reports explicit "offline_not_found" and accepts Apple offline neural injection!
+        rt.reset_composition();
+        for ch in ["q", "u", "h", "e", "k", "a", "f", "e", "i"] {
+            rt.handle_key(&key_char(ch));
+        }
+        let s = rt.snapshot();
+        assert!(!s.candidates.is_empty());
+        assert_eq!(s.translation_status, "offline_not_found");
+
+        let top_text = s.candidates[0].text.clone();
+        let injected = rt.inject_external_translation(
+            &top_text,
+            "zh-CN",
+            "en",
+            "Go grab a coffee",
+            "apple-offline-neural",
+        );
+        assert_eq!(injected.translation_status, "ready");
+        assert_eq!(
+            injected.translation_preview.as_ref().unwrap().primary_translation,
+            "Go grab a coffee"
+        );
+    }
+
+    #[test]
+    fn custom_shortcuts_language_switch_and_auto_pair_work() {
+        let mut cfg = AppConfig::default();
+        cfg.shortcuts.switch_language = "Ctrl+Space".to_string();
+        cfg.shortcuts.toggle_target_language = "Ctrl+J".to_string();
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        let r_shift = rt.handle_key(&key_special("Shift", false, false));
+        assert!(!r_shift.handled);
+        assert_eq!(rt.config.input_mode, InputMode::Chinese);
+
+        let r_cs = rt.handle_key(&key_special("Space", false, true));
+        assert!(r_cs.handled);
+        assert_eq!(rt.config.input_mode, InputMode::English);
+
+        let r_pair = rt.handle_key(&key_char("("));
+        assert!(r_pair.handled);
+        assert_eq!(r_pair.commit_text.as_deref(), Some("()"));
+        assert_eq!(r_pair.move_cursor_left, 1);
+    }
+
+    #[test]
+    fn english_mode_candidates_tab_translation_and_custom_target_lang_work() {
+        let mut cfg = AppConfig::default();
+        cfg.input_mode = InputMode::English;
+        cfg.english_target_lang = "zh-CN".to_string();
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // Type "Stu" -> mirrors capitalization "Study", shows Chinese translation "学习", IPA "/ˈstʌdi/"
+        for ch in ["S", "t", "u"] {
+            let r = rt.handle_key(&key_char(ch));
+            assert!(r.handled);
+        }
+        let s = rt.snapshot();
+        assert_eq!(s.candidates[0].text, "Study");
+        assert_eq!(s.source_lang, "en");
+        assert_eq!(s.learning_target_lang, "zh-CN");
+        assert_eq!(s.translation_status, "ready");
+        assert_eq!(
+            s.translation_preview.as_ref().unwrap().primary_translation,
+            "学习"
+        );
+
+        // Press Tab -> switches to Chinese candidates ("学习", "研究"), Space commits "学习"!
+        let r_tab = rt.handle_key(&key_special("Tab", false, false));
+        assert!(r_tab.snapshot.target_language_focused);
+        assert_eq!(r_tab.snapshot.candidates[0].text, "学习");
+
+        let r_commit = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(r_commit.commit_text.as_deref(), Some("学习"));
+
+        // Change English target language to Japanese ("ja")
+        let mut cfg_ja = rt.config.clone();
+        cfg_ja.english_target_lang = "ja".to_string();
+        cfg_ja.network_enabled = false;
+        rt.update_config(cfg_ja);
+        for ch in ["h", "e", "l", "l", "o"] {
+            rt.handle_key(&key_char(ch));
+        }
+        let s_ja = rt.snapshot();
+        assert_eq!(s_ja.learning_target_lang, "ja");
+        assert_eq!(s_ja.translation_status, "offline_not_found");
+    }
+
+    #[test]
+    fn english_whole_sentence_space_in_preedit_enter_commit_and_toggle_off() {
+        let mut cfg = AppConfig::default();
+        cfg.input_mode = InputMode::English;
+        cfg.english_target_lang = "zh-CN".to_string();
+        cfg.network_enabled = false;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // Type "what can i say" using real Space keystrokes — MUST stay composing in preedit!
+        for ch in "what can i say".chars() {
+            let ev = if ch == ' ' {
+                key_special("Space", false, false)
+            } else {
+                key_char(&ch.to_string())
+            };
+            let r = rt.handle_key(&ev);
+            assert!(r.handled);
+            assert!(r.commit_text.is_none(), "Space in English sentence must not prematurely commit");
+        }
+        let snap = rt.snapshot();
+        assert_eq!(snap.preedit, "what can i say");
+        assert_eq!(snap.candidates[0].text, "what can i say");
+        assert_eq!(snap.translation_status, "ready");
+        assert_eq!(
+            snap.translation_preview.as_ref().unwrap().primary_translation,
+            "我能说什么"
+        );
+        // English -> Chinese phonetic guide MUST be Pinyin (never English IPA like /wʌt.../)!
+        let zh_pinyin = &snap.translation_preview.as_ref().unwrap().ipa;
+        assert!(!zh_pinyin.is_empty() && !zh_pinyin.starts_with('/'), "expected Chinese Pinyin, got {:?}", zh_pinyin);
+
+        // Press Enter -> commits the full English sentence cleanly!
+        let r_enter = rt.handle_key(&key_special("Return", false, false));
+        assert_eq!(r_enter.commit_text.as_deref(), Some("what can i say"));
+        assert!(r_enter.snapshot.preedit.is_empty());
+
+        // Type "what can i say", press Tab -> focuses "我能说什么", press Enter -> commits Chinese translation!
+        for ch in "what can i say".chars() {
+            let ev = if ch == ' ' {
+                key_special("Space", false, false)
+            } else {
+                key_char(&ch.to_string())
+            };
+            rt.handle_key(&ev);
+        }
+        let r_tab = rt.handle_key(&key_special("Tab", false, false));
+        assert!(r_tab.snapshot.target_language_focused);
+        assert_eq!(r_tab.snapshot.candidates[0].text, "我能说什么");
+        let r_tr_commit = rt.handle_key(&key_special("Return", false, false));
+        assert_eq!(r_tr_commit.commit_text.as_deref(), Some("我能说什么"));
+
+        // Trailing-word completion in multi-word sentence: "what can i st" -> Right -> Space accepts completion + space!
+        for ch in "what can i st".chars() {
+            let ev = if ch == ' ' {
+                key_special("Space", false, false)
+            } else {
+                key_char(&ch.to_string())
+            };
+            rt.handle_key(&ev);
+        }
+        let s_comp = rt.snapshot();
+        assert_eq!(s_comp.candidates[0].text, "what can i st");
+        assert!(s_comp.candidates.iter().any(|c| c.text == "what can i study"));
+        // Select candidate #2 via Right + Space -> continues composing with completion + trailing space
+        rt.handle_key(&key_special("Right", false, false));
+        let chosen_next = rt.snapshot().candidates[1].text.clone();
+        let r_acc = rt.handle_key(&key_special("Space", false, false));
+        assert!(r_acc.commit_text.is_none());
+        assert_eq!(r_acc.snapshot.preedit, format!("{} ", chosen_next));
+        // Enter commits trimmed sentence cleanly without leaking trailing space into preedit!
+        let r_done = rt.handle_key(&key_special("Return", false, false));
+        assert_eq!(r_done.commit_text.as_deref(), Some(chosen_next.as_str()));
+        assert!(r_done.snapshot.preedit.is_empty());
+
+        // Numbers inside English sentences ("I have 2 apples") work seamlessly after space!
+        for ch in "I have 2 apples".chars() {
+            let ev = if ch == ' ' {
+                key_special("Space", false, false)
+            } else {
+                key_char(&ch.to_string())
+            };
+            rt.handle_key(&ev);
+        }
+        let r_num = rt.handle_key(&key_special("Return", false, false));
+        assert_eq!(r_num.commit_text.as_deref(), Some("I have 2 apples"));
+
+        // Turning off enable_english_candidates restores direct pass-through mode!
+        let mut cfg_off = rt.config.clone();
+        cfg_off.enable_english_candidates = false;
+        rt.update_config(cfg_off);
+        let r_pass = rt.handle_key(&key_char("h"));
+        assert!(!r_pass.handled);
+        assert!(r_pass.snapshot.preedit.is_empty());
+    }
+
+    #[test]
+    fn shuangpin_session_and_microsoft_semicolon_work() {
+        let mut cfg = AppConfig::default();
+        cfg.pinyin_scheme = PinyinScheme::Xiaohe;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // Xiaohe: "vsgo" -> "中国" with spaced preedit "vs go"
+        for ch in ["v", "s", "g", "o"] {
+            rt.handle_key(&key_char(ch));
+        }
+        let s = rt.snapshot();
+        assert_eq!(s.display_preedit, "vs go");
+        assert_eq!(s.candidates[0].text, "中国");
+        assert_eq!(s.pinyin_scheme, PinyinScheme::Xiaohe);
+
+        // Microsoft Shuangpin: "y;yu" -> "y;" = "ying", "yu" = "yu" -> "英语"
+        let mut ms_cfg = AppConfig::default();
+        ms_cfg.pinyin_scheme = PinyinScheme::Microsoft;
+        let mut rt_ms = ImeRuntime::new_in_memory(ms_cfg);
+        for ch in ["y", ";", "y", "u"] {
+            let r = rt_ms.handle_key(&key_char(ch));
+            assert!(r.handled);
+        }
+        assert_eq!(rt_ms.snapshot().candidates[0].text, "英语");
+    }
+
+    #[test]
+    fn gboard_tsv_import_works_immediately_in_session() {
+        let mut rt = ImeRuntime::new_in_memory(AppConfig::default());
+        let imported = rt.import_gboard_tsv("llime\t语言学习输入法\tzh-CN\n");
+        assert_eq!(imported, 1);
+
+        for ch in ["l", "l", "i", "m", "e"] {
+            rt.handle_key(&key_char(ch));
+        }
+        assert_eq!(rt.snapshot().candidates[0].text, "语言学习输入法");
+    }
+
+    #[test]
+    fn reload_from_disk_preserves_live_english_mode_when_disabling_candidates() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "keyling_test_reload_cfg_{}.json",
+            now_unix_secs()
+        ));
+        let mut initial = AppConfig::default();
+        initial.input_mode = InputMode::Chinese;
+        initial.enable_english_candidates = true;
+        initial.save(&tmp_path).unwrap();
+
+        let mut rt = ImeRuntime::new_in_memory(initial.clone());
+        rt.config_path = Some(tmp_path.clone());
+
+        // User taps Shift -> switches live IMK session into English mode (without writing disk)
+        let r_shift = rt.handle_key(&key_special("Shift", false, false));
+        assert!(r_shift.handled);
+        assert_eq!(rt.config.input_mode, InputMode::English);
+
+        // Standalone Preferences saves enable_english_candidates = false while config.json still has input_mode = chinese
+        let mut prefs_cfg = initial;
+        prefs_cfg.enable_english_candidates = false;
+        prefs_cfg.save(&tmp_path).unwrap();
+
+        rt.reload_from_disk();
+        let _ = std::fs::remove_file(&tmp_path);
+
+        // Live English mode MUST be preserved and English candidates MUST be OFF!
+        assert_eq!(rt.config.input_mode, InputMode::English);
+        assert!(!rt.config.enable_english_candidates);
+        for ch in ["h", "e", "l", "l", "o"] {
+            let r = rt.handle_key(&key_char(ch));
+            assert!(!r.handled);
+            assert!(!r.snapshot.visible);
+            assert!(r.snapshot.preedit.is_empty());
+        }
+    }
+
+    #[test]
+    fn emoji_and_u_stroke_and_mouse_select_candidate_work_end_to_end() {
+        let mut rt = ImeRuntime::new_in_memory(AppConfig::default());
+
+        // 1. u-mode five-stroke input: `uhspn` -> `木` with visual stroke preedit `u 一丨丿丶`
+        for ch in ["u", "h", "s", "p", "n"] {
+            let r = rt.handle_key(&key_char(ch));
+            assert!(r.handled);
+        }
+        let snap_stroke = rt.snapshot();
+        assert_eq!(snap_stroke.display_preedit, "u 一丨丿丶");
+        assert_eq!(snap_stroke.candidates[0].text, "木");
+        // Mouse-select candidate #0 -> commits `木`
+        let r_click_mu = rt.select_candidate_by_index(0);
+        assert_eq!(r_click_mu.commit_text.as_deref(), Some("木"));
+        assert!(r_click_mu.snapshot.preedit.is_empty());
+
+        // 2. u-mode radical-split input: `uhuohuohuo` -> `焱`
+        for ch in "uhuohuohuo".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        assert_eq!(rt.snapshot().candidates[0].text, "焱");
+        let r_yan = rt.select_candidate_by_index(0);
+        assert_eq!(r_yan.commit_text.as_deref(), Some("焱"));
+
+        // 3. Emoji in Chinese mode: `emoji` puts emojis at #1 and disables "no translation" clutter
+        for ch in "emoji".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_em = rt.snapshot();
+        assert_eq!(snap_em.translation_status, "disabled");
+        assert!(snap_em.candidates.iter().any(|c| c.text == "😄"));
+        let r_em = rt.select_candidate_by_index(0);
+        assert!(r_em.commit_text.is_some());
+
+        // 4. Emoji in English mode via `:fire` -> `🔥`
+        rt.handle_key(&key_special("Shift", false, false));
+        for ch in ":fire".chars() {
+            let r = rt.handle_key(&key_char(&ch.to_string()));
+            assert!(r.handled);
+        }
+        let snap_en_em = rt.snapshot();
+        assert_eq!(snap_en_em.candidates[0].text, "🔥");
+        assert_eq!(snap_en_em.translation_status, "disabled");
+        let r_fire = rt.select_candidate_by_index(0);
+        assert_eq!(r_fire.commit_text.as_deref(), Some("🔥"));
+    }
+}

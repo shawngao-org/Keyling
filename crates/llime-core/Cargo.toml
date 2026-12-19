@@ -1,0 +1,16 @@
+[package]
+name = "llime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+llime-engine = { path = "../llime-engine" }
+llime-storage = { path = "../llime-storage" }
+llime-theme = { path = "../llime-theme" }
+llime-plugin = { path = "../llime-plugin" }
+llime-translate = { path = "../llime-translate" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+dirs = { workspace = true }

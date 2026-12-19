@@ -1,0 +1,215 @@
+# High-frequency everyday English core lexicon with IPA, POS, Chinese glosses & examples
+# Format: word	freq	zh_translations(|-sep)	ipa	pos	meaning	example
+i	99950	我	/aɪ/	pron.	第一人称单数主格	I like learning languages.
+a	99920	一个|一	/ə/	art.	不定冠词	A cup of coffee.
+an	99400	一个|一	/æn/	art.	不定冠词（元音前）	An apple a day.
+is	99300	是	/ɪz/	v.	be动词第三人称单数	This is awesome.
+am	99200	是	/æm/	v.	be动词第一人称单数	I am ready.
+are	99150	是	/ɑːr/	v.	be动词复数/第二人称	How are you?
+was	98800	是（过去式）	/wʌz/	v.	be动词过去式	It was great.
+were	98600	是（过去式）	/wɜːr/	v.	be动词复数过去式	We were there.
+it	99100	它	/ɪt/	pron.	第三人称单数代词	It works offline.
+he	98700	他	/hiː/	pron.	第三人称男性主格	He speaks Chinese.
+she	98650	她	/ʃiː/	pron.	第三人称女性主格	She loves coding.
+we	98900	我们	/wiː/	pron.	第一人称复数主格	We can try it.
+me	98850	我（宾格）	/miː/	pron.	第一人称单数宾格	Let me try.
+my	98750	我的	/maɪ/	det.	第一人称物主代词	My favorite theme.
+do	98600	做|助动词	/duː/	v.	做，执行	What do you think?
+did	98400	做了|助动词（过去）	/dɪd/	v.	do的过去式	Did you see that?
+does	98350	做|助动词（三单）	/dʌz/	v.	do的三单	How does it work?
+yes	98300	是的|对	/jes/	interj.	肯定回答	Yes, that works!
+no	98320	不|没有	/noʊ/	interj.	否定回答	No problem!
+ok	98250	好的|行	/ˌoʊˈkeɪ/	interj.	同意	OK, let's go!
+okay	98220	好的|可以	/oʊˈkeɪ/	interj.	同意	Okay, sounds good.
+hi	98280	嗨|你好	/haɪ/	interj.	打招呼	Hi there!
+hey	98240	嘿|你好	/heɪ/	interj.	打招呼	Hey, how's it going?
+bye	98100	再见|拜拜	/baɪ/	interj.	告别	Bye, see you tomorrow!
+the	99900	这|那	/ðə/	art.	定冠词	The sun rises in the east.
+be	99000	是|成为	/biː/	v.	存在，成为	Be yourself.
+to	98500	到|向|为了	/tuː/	prep.	朝向，达到	Go to school.
+of	98200	的	/əv/	prep.	属于	A cup of coffee.
+and	98000	和|与	/ænd/	conj.	并且，和	Coffee and tea.
+in	97500	在……里	/ɪn/	prep.	在内部	In the morning.
+that	97000	那个|那	/ðæt/	pron.	那，那个	That is awesome.
+have	96800	有|拥有	/hæv/	v.	持有，拥有	I have an idea.
+for	96500	为了|对于	/fɔːr/	prep.	为了，给	Thank you for your help.
+not	96200	不|不是	/nɑːt/	adv.	否定副词	Not a problem.
+with	96000	和|用|带着	/wɪð/	prep.	伴随，使用	Come with me.
+you	95800	你|你们	/juː/	pron.	第二人称	You are doing great.
+this	95600	这个|这	/ðɪs/	pron.	这，这个	This works smoothly.
+but	95400	但是|不过	/bʌt/	conj.	转折连词	Simple, but powerful.
+from	95000	从|来自	/frʌm/	prep.	起点，来源	Translate from English to Chinese.
+they	94800	他们|它们	/ðeɪ/	pron.	第三人称复数	They love fast tools.
+say	94500	说|讲	/seɪ/	v.	说话，表达	What did you say?
+will	94200	将要|会	/wɪl/	v.	将来助动词	I will try it now.
+one	94000	一|一个	/wʌn/	num.	数字一	One step at a time.
+all	93800	全部|所有	/ɔːl/	det.	全部的	All set!
+would	93500	将会|愿意	/wʊd/	v.	情态动词	Would you like some coffee?
+there	93200	那里|存在	/ðer/	adv.	在那里	Hello there!
+what	93000	什么	/wɑːt/	pron.	疑问代词	What do you think?
+about	92800	关于|大约	/əˈbaʊt/	prep.	关于	Tell me about this project.
+which	92500	哪一个	/wɪtʃ/	pron.	哪一个	Which theme do you prefer?
+when	92400	什么时候|当……时	/wen/	adv.	何时	When does it start?
+make	92200	制作|使	/meɪk/	v.	制造，使得	Make it simple.
+can	92000	能够|可以	/kæn/	v.	能够	Can you help me?
+like	91800	喜欢|像	/laɪk/	v./prep.	喜爱；像	I like this input method.
+time	91600	时间|次数	/taɪm/	n.	时间	Time flies.
+just	91500	只是|刚刚	/dʒʌst/	adv.	仅仅，刚才	Just a moment.
+know	91400	知道|认识	/noʊ/	v.	了解	I know how it works.
+take	91200	拿|花费	/teɪk/	v.	拿取，采取	Take your time.
+people	91000	人们|人民	/ˈpiːpəl/	n.	人，民众	People enjoy low latency.
+into	90800	进入	/ˈɪntuː/	prep.	到……里面	Add it into your wordbook.
+year	90600	年|年份	/jɪr/	n.	年度	Happy New Year!
+your	90500	你的|你们的	/jʊr/	det.	你的	Customize your shortcuts.
+good	90400	好的|不错	/ɡʊd/	adj.	优秀的	Good job!
+some	90200	一些|某些	/sʌm/	det.	若干	Try some examples.
+could	90000	可以|能够	/kʊd/	v.	能够（委婉）	Could you check this?
+them	89800	他们（宾格）	/ðem/	pron.	他们	Save them for review.
+see	89600	看见|明白	/siː/	v.	看见，理解	See you tomorrow!
+other	89400	其他|另外	/ˈʌðər/	adj.	另外的	Any other language?
+than	89200	比	/ðæn/	conj.	比较连词	Faster than 10ms.
+then	89000	然后|那时	/ðen/	adv.	接着	Type Chinese, then press Tab.
+now	88900	现在	/naʊ/	adv.	此刻	Let us test it now.
+look	88800	看|看起来	/lʊk/	v.	看，外观	Look at the candidate bar.
+only	88700	仅仅|只有	/ˈoʊnli/	adv.	唯一，仅仅	It only takes 0.2ms.
+come	88600	来|到达	/kʌm/	v.	过来	Come over here.
+over	88500	在上方|结束	/ˈoʊvər/	prep.	越过，超过	Over 100,000 entries.
+think	88400	认为|思考	/θɪŋk/	v.	思考，觉得	I think this is much better.
+also	88300	也|而且	/ˈɔːlsoʊ/	adv.	同样	It also supports Shuangpin.
+back	88200	回来|后面	/bæk/	adv./n.	返回，背部	Press Tab to switch back.
+after	88100	在……之后	/ˈæftər/	prep.	之后	Review after class.
+use	88000	使用|用途	/juːz/	v./n.	运用	Use Shift+Tab to bookmark.
+how	87900	如何|怎么	/haʊ/	adv.	怎样	How does it feel?
+work	87800	工作|运转	/wɜːrk/	v./n.	工作，生效	It works completely offline.
+first	87700	第一|首先	/fɜːrst/	adj./adv.	首位	First candidate wins.
+well	87600	好|井	/wel/	adv.	很好地	Well done!
+way	87500	方式|道路	/weɪ/	n.	方法，路	A better way to learn.
+even	87400	甚至|即使	/ˈiːvən/	adv.	甚至	Works even offline.
+new	87300	新的	/njuː/	adj.	全新的	Learn a new word every day.
+want	87200	想要|需要	/wɑːnt/	v.	渴望	I want to learn Japanese.
+because	87100	因为	/bɪˈkɔːz/	conj.	原因连词	Because it runs locally.
+give	87000	给|给予	/ɡɪv/	v.	提供	Give it a try!
+day	86900	天|日子	/deɪ/	n.	一天	Have a great day!
+most	86800	最|大多数	/moʊst/	adv./det.	最多	The most natural translation.
+hello	95000	你好|哈喽	/həˈloʊ/	interj.	常用问候语	Hello, world!
+world	93000	世界|全球	/wɜːrld/	n.	世界	Hello, world!
+help	92500	帮助|协助	/help/	v./n.	帮忙	How can I help you?
+thank	92000	感谢|谢谢	/θæŋk/	v.	致谢	Thank you so much!
+thanks	92200	谢谢|多谢	/θæŋks/	interj.	感谢	Thanks a lot!
+please	91800	请|麻烦	/pliːz/	interj.	礼貌请求	Please check this out.
+sorry	91500	对不起|抱歉	/ˈsɑːri/	adj.	致歉	Sorry about that.
+study	92800	学习|研究	/ˈstʌdi/	v./n.	学习，攻读	I study English every day.
+student	91000	学生	/ˈstuːdənt/	n.	求学者	She is a diligent student.
+learn	93000	学习|学会	/lɜːrn/	v.	习得知识	Learn a language while typing.
+learning	91500	学习|学问	/ˈlɜːrnɪŋ/	n.	学习过程	Language learning made effortless.
+language	92500	语言	/ˈlæŋɡwɪdʒ/	n.	人类语言	Switch target language anytime.
+english	93500	英语|英文	/ˈɪŋɡlɪʃ/	n.	英语	English candidate suggestions.
+chinese	93200	中文|汉语|中国人	/ˌtʃaɪˈniːz/	n./adj.	中文，中国的	Translate English to Chinese.
+japanese	91000	日语|日本人	/ˌdʒæpəˈniːz/	n./adj.	日语，日本的	Try translating into Japanese.
+korean	89500	韩语|韩国人	/kəˈriːən/	n./adj.	韩语	Support Korean translation too.
+french	89500	法语|法国人	/frentʃ/	n./adj.	法语	French is a romantic language.
+german	89000	德语|德国人	/ˈdʒɜːrmən/	n./adj.	德语	German compound words are fun.
+spanish	89000	西班牙语	/ˈspænɪʃ/	n./adj.	西班牙语	Spanish is spoken worldwide.
+translate	92500	翻译	/trænsˈleɪt/	v.	把一种语言转为另一种	Translate this sentence cleanly.
+translation	92000	翻译|译文	/trænsˈleɪʃən/	n.	翻译结果	Instant neural translation.
+dictionary	91200	词典|字典	/ˈdɪkʃəneri/	n.	词典	Built-in offline dictionary.
+vocabulary	90500	词汇|生词表	/vəˈkæbjəleri/	n.	词汇量	Build your vocabulary daily.
+word	91800	单词|词	/wɜːrd/	n.	词语	Bookmark this word.
+sentence	90800	句子	/ˈsentəns/	n.	完整语句	Translate a full sentence.
+grammar	90400	语法	/ˈɡræmər/	n.	语言语法规则	Check your grammar automatically.
+pronunciation	89800	发音|读音	/prəˌnʌnsiˈeɪʃən/	n.	词语读音	IPA guides your pronunciation.
+meaning	90600	意思|含义	/ˈmiːnɪŋ/	n.	意义	Look up the meaning instantly.
+example	91000	例子|例句	/ɪɡˈzæmpəl/	n.	示例	Learn words in example sentences.
+input	91200	输入	/ˈɪnpʊt/	n./v.	输入，录入	A smart language input method.
+keyboard	91000	键盘	/ˈkiːbɔːrd/	n.	打字键盘	Press Tab on your keyboard.
+computer	91500	电脑|计算机	/kəmˈpjuːtər/	n.	电子计算机	Runs natively on your computer.
+software	91000	软件	/ˈsɔːftwer/	n.	软件应用	Clean native macOS software.
+program	90800	程序|编程	/ˈproʊɡræm/	n./v.	程序，计划	Write a fast Rust program.
+code	92000	代码|编码	/koʊd/	n./v.	源代码	Clean and maintainable code.
+developer	90500	开发者|程序员	/dɪˈveləpər/	n.	软件开发者	Built for learners and developers.
+design	91200	设计	/dɪˈzaɪn/	n./v.	构思设计	Minimalist frosted glass design.
+system	91600	系统	/ˈsɪstəm/	n.	系统	Native macOS InputMethodKit system.
+performance	90800	性能|表现	/pərˈfɔːrməns/	n.	运行性能	Sub-millisecond performance.
+latency	89500	延迟	/ˈleɪtənsi/	n.	响应延迟	Keystroke latency under 1ms.
+theme	90800	主题	/θiːm/	n.	界面主题	Switch themes dynamically.
+plugin	90500	插件	/ˈplʌɡɪn/	n.	扩展插件	Extend with HTTP or JS plugins.
+shortcut	90400	快捷键	/ˈʃɔːrtkʌt/	n.	快捷按键	Every shortcut is customizable.
+candidate	90200	候选词|候选人	/ˈkændɪdət/	n.	备选项	Pick the right candidate.
+settings	91200	设置|偏好设置	/ˈsetɪŋz/	n.	系统设置	Open settings to customize.
+offline	90600	离线|本地	/ˌɔːfˈlaɪn/	adj.	不联网运行	Works offline with zero cloud IO.
+online	90800	在线|联网	/ˌɑːnˈlaɪn/	adj.	联网运行	Online plugins enrich sentences.
+privacy	90200	隐私	/ˈpraɪvəsi/	n.	个人隐私	Strict offline privacy gate.
+problem	91600	问题	/ˈprɑːbləm/	n.	待解问题	No problem at all!
+solution	90800	解决方案|方案	/səˈluːʃən/	n.	解决办法	A clean architecture solution.
+question	91400	问题|疑问	/ˈkwestʃən/	n.	提问	That is a great question.
+answer	91200	回答|答案	/ˈænsər/	n./v.	回复	Give a concise answer.
+today	92200	今天	/təˈdeɪ/	n.	今日	Today is a great day.
+tomorrow	91400	明天	/təˈmɔːroʊ/	n.	明日	See you tomorrow!
+yesterday	90800	昨天	/ˈjestərdeɪ/	n.	昨日	Yesterday was busy.
+weather	91000	天气	/ˈweðər/	n.	气候状况	The weather is sunny today.
+coffee	91600	咖啡	/ˈkɔːfi/	n.	咖啡	Let us grab a coffee.
+music	91400	音乐	/ˈmjuːzɪk/	n.	音乐	Listen to music while coding.
+movie	91200	电影	/ˈmuːvi/	n.	影片	Watch a movie tonight.
+friend	91800	朋友	/frend/	n.	好友	Share this with a friend.
+family	91400	家人|家庭	/ˈfæməli/	n.	家庭	Time with family matters.
+happy	91600	开心|快乐	/ˈhæpi/	adj.	愉快的	Happy typing!
+great	92000	很棒|极好	/ɡreɪt/	adj.	出色的	That sounds great!
+awesome	91200	太棒了|了不起	/ˈɔːsəm/	adj.	令人惊叹的	This feels awesome!
+natural	90800	自然|地道	/ˈnætʃərəl/	adj.	自然的	Natural sentence translation.
+simple	91200	简单|简洁	/ˈsɪmpəl/	adj.	简明的	Keep it simple and fast.
+fast	91600	快速|快	/fæst/	adj./adv.	高速的	Fast and responsive.
+better	91800	更好	/ˈbetər/	adj./adv.	更佳的	Feels much better now.
+best	92000	最好	/best/	adj.	最佳的	Do your best!
+important	91200	重要	/ɪmˈpɔːrtənt/	adj.	关键的	Consistency is important.
+understand	90800	理解|明白	/ˌʌndərˈstænd/	v.	领会	I understand completely.
+remember	91000	记住|记得	/rɪˈmembər/	v.	记忆	Remember new words effortlessly.
+review	90600	复习|回顾	/rɪˈvjuː/	v./n.	温习	Review your vocabulary book.
+practice	90800	练习|实践	/ˈpræktɪs/	v./n.	训练	Practice makes perfect.
+start	91400	开始	/stɑːrt/	v./n.	启动	Start typing right away.
+finish	90800	完成|结束	/ˈfɪnɪʃ/	v.	做完	Finish the task cleanly.
+complete	90800	完成|完整	/kəmˈpliːt/	v./adj.	完整的	Complete your goal.
+change	91200	改变|切换	/tʃeɪndʒ/	v./n.	更换	Change target language easily.
+switch	90800	切换|开关	/swɪtʃ/	v./n.	转换	Switch between CN and EN.
+search	91000	搜索|查找	/sɜːrtʃ/	v./n.	检索	Search candidates in microseconds.
+check	91200	检查|查看	/tʃek/	v./n.	核对	Check the phonetic guide.
+try	91800	尝试|试试	/traɪ/	v.	试一试	Let me try!
+test	91400	测试	/test/	v./n.	验证	Run automated tests.
+build	91200	构建|建造	/bɪld/	v.	搭建	Build cross-platform apps.
+create	91000	创建|创造	/kriˈeɪt/	v.	新建	Create your own theme.
+update	91000	更新	/ʌpˈdeɪt/	v./n.	刷新升级	Update official dictionaries.
+support	91200	支持	/səˈpɔːrt/	v./n.	支援	Supports multiple languages.
+feature	90800	功能|特性	/ˈfiːtʃər/	n.	特色功能	A useful learning feature.
+experience	90600	体验|经验	/ɪkˈspɪriəns/	n.	使用体验	Smooth typing experience.
+beautiful	90800	美丽|漂亮	/ˈbjuːtɪfəl/	adj.	美观的	A beautiful minimal UI.
+interesting	90600	有趣	/ˈɪntrəstɪŋ/	adj.	有意思的	That is really interesting.
+different	91000	不同	/ˈdɪfərənt/	adj.	差异的	Try different target languages.
+possible	90800	可能	/ˈpɑːsəbəl/	adj.	可行的	Everything is possible.
+actually	91000	实际上|其实	/ˈæktʃuəli/	adv.	事实上	Actually, it runs locally.
+really	91600	真的|非常	/ˈrɪəli/	adv.	确实	I really like this.
+always	91200	总是|一直	/ˈɔːlweɪz/	adv.	始终	Always respond under 10ms.
+never	91200	从不|绝不	/ˈnevər/	adv.	永不	Never block the main thread.
+maybe	91000	也许|可能	/ˈmeɪbi/	adv.	或许	Maybe try Japanese next!
+sure	91400	当然|确定	/ʃʊr/	adj./adv.	肯定	Sure thing!
+course	90600	当然|课程	/kɔːrs/	n.	过程，课程	Of course!
+morning	91200	早上|上午	/ˈmɔːrnɪŋ/	n.	早晨	Good morning!
+evening	90600	晚上|傍晚	/ˈiːvnɪŋ/	n.	晚间	Good evening!
+night	91200	夜晚|晚上	/naɪt/	n.	夜间	Good night!
+apple	91400	苹果	/ˈæpəl/	n.	苹果；苹果公司	Apple on-device translation.
+phone	91200	手机|电话	/foʊn/	n.	电话	Check your phone.
+book	91400	书|预订	/bʊk/	n./v.	书籍	Save to your wordbook.
+read	91200	阅读|读	/riːd/	v.	读书	Read every day.
+write	91200	写|写作	/raɪt/	v.	书写	Write clean English sentences.
+speak	91000	说|讲	/spiːk/	v.	口语表达	Speak English fluently.
+listen	90800	听|倾听	/ˈlɪsən/	v.	聆听	Listen to podcasts.
+watch	91000	看|手表	/wɑːtʃ/	v./n.	观看	Watch with subtitles.
+travel	90600	旅行|旅游	/ˈtrævəl/	v./n.	出行	Love to travel abroad.
+food	91000	食物|美食	/fuːd/	n.	食品	Delicious local food.
+water	91200	水	/ˈwɔːtər/	n.	饮用水	Drink more water.
+home	91600	家|回家	/hoʊm/	n./adv.	住所	Welcome home.
+office	90600	办公室	/ˈɔːfɪs/	n.	办公场所	Working from the office.
+meeting	90800	会议	/ˈmiːtɪŋ/	n.	开会	Join the afternoon meeting.
+project	91200	项目|工程	/ˈprɑːdʒekt/	n.	计划项目	Open-source IME project.
+version	90600	版本	/ˈvɜːrʒən/	n.	发行版本	Latest release version.
+error	90800	错误|报错	/ˈerər/	n.	差错	Fix the build error.
+success	91000	成功	/səkˈses/	n.	顺利达成	Build succeeded!
+future	90800	未来|将来	/ˈfjuːtʃər/	n.	以后	Ready for future platforms.
