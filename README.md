@@ -34,7 +34,7 @@ Keyling 是一个面向语言学习场景的输入法，目前支持 **macOS 13+
 需要 macOS 13+、Rust（stable）和 Xcode Command Line Tools（Swift 5.10+）：
 
 ```bash
-git clone https://github.com/<your-org>/keyling.git
+git clone https://github.com/shawngao-org/Keyling.git
 cd keyling
 make install
 ```
