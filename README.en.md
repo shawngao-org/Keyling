@@ -34,8 +34,8 @@ Download `Keyling-<version>.pkg` or `Keyling-<version>.dmg` from Releases:
 Requires macOS 13+, Rust (stable), and Xcode Command Line Tools (Swift 5.10+):
 
 ```bash
-git clone https://github.com/<your-org>/keyling.git
-cd keyling
+git clone https://github.com/shawngao-org/Keyling.git
+cd Keyling
 make install
 ```
 
