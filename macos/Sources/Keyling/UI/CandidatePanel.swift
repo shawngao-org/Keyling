@@ -38,7 +38,7 @@ final class CandidateWindowManager {
             backing: .buffered,
             defer: false
         )
-        panel.level = .popUpMenu
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // Use native macOS window compositor shadow (zero rectangular clipping around rounded corners!)
@@ -71,8 +71,27 @@ final class CandidateWindowManager {
         if let textInput = client as? IMKTextInput {
             var lineHeightRect = NSRect.zero
             _ = textInput.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineHeightRect)
+            if lineHeightRect == .zero {
+                // Fallback for Qt (WeChat), Electron, and custom text clients where attributes(forCharacterIndex:0) returns .zero
+                var actual = NSRange(location: 0, length: 0)
+                let rect0 = textInput.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: &actual)
+                if rect0 != .zero {
+                    lineHeightRect = rect0
+                } else {
+                    let sel = textInput.selectedRange()
+                    if sel.location != NSNotFound {
+                        let rectSel = textInput.firstRect(forCharacterRange: NSRange(location: sel.location, length: 0), actualRange: &actual)
+                        if rectSel != .zero {
+                            lineHeightRect = rectSel
+                        }
+                    }
+                }
+            }
             if lineHeightRect != .zero {
                 lastAnchorRect = lineHeightRect
+            } else if lastAnchorRect == .zero {
+                let mouse = NSEvent.mouseLocation
+                lastAnchorRect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
             }
         }
 

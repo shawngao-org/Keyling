@@ -22,6 +22,8 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>2</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>LSBackgroundOnly</key>
     <true/>
     <key>NSSupportsAutomaticTermination</key>
@@ -36,14 +38,17 @@
     <string>LLIMKInputController</string>
     <key>InputMethodServerDelegateClass</key>
     <string>LLIMKAppDelegate</string>
+    <key>TISInputSourceID</key>
+    <string>com.keyling.inputmethod.Keyling</string>
     <key>TISIconIsTemplate</key>
+    <true/>
+    <key>TICapsLockLanguageSwitchCapable</key>
     <true/>
     <key>TISIntendedLanguage</key>
     <string>zh-Hans</string>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hans</string>
-        <string>Latn</string>
     </array>
     <key>tsInputMethodIconFileKey</key>
     <string>MenuIcon.pdf</string>
@@ -65,7 +70,6 @@
                 <key>tsInputModeCharacterRepertoireKey</key>
                 <array>
                     <string>Hans</string>
-                    <string>Latn</string>
                 </array>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
@@ -96,10 +100,9 @@
                 <key>tsInputModeCharacterRepertoireKey</key>
                 <array>
                     <string>Latn</string>
-                    <string>Hans</string>
                 </array>
                 <key>tsInputModeDefaultStateKey</key>
-                <true/>
+                <false/>
                 <key>tsInputModeIsVisibleKey</key>
                 <true/>
                 <key>tsInputModeMenuIconFileKey</key>
@@ -109,7 +112,7 @@
                 <key>tsInputModeAlternateMenuIconFileKey</key>
                 <string>MenuIcon.pdf</string>
                 <key>tsInputModePrimaryInScriptKey</key>
-                <true/>
+                <false/>
                 <key>tsInputModeScriptKey</key>
                 <string>smRoman</string>
             </dict>

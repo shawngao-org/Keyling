@@ -76,11 +76,10 @@ install: bundle
 	cp -R "$(BUNDLE_DIR)" "$(INSTALL_DIR)"
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$(HOME)/Library/Input Methods/LearnLanguageIME.app" 2>/dev/null || true
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$(INSTALL_DIR)" || true
-	@# Clear stale per-extension KeyboardSettings IntlDataCache so System Settings immediately sees updated name/icon/languages without logout
-	rm -f "$$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/com.apple.IntlDataCache"* "$$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/com.apple.scriptmanager2.le.cache" 2>/dev/null || true
-	rm -f "$$(getconf DARWIN_USER_CACHE_DIR)/com.apple.IntlDataCache"* 2>/dev/null || true
+	@# Clear stale per-app & system IntlDataCache (fixes WeChat/QQ/sandboxed apps staying on old cache & crashing in TUINSCursorUIController without logout)
+	find "$$(getconf DARWIN_USER_CACHE_DIR)" -maxdepth 2 \( -name "com.apple.IntlDataCache*" -o -name "com.apple.scriptmanager2.le.cache" \) -delete 2>/dev/null || true
 	swift -e 'import Carbon; import Foundation; let url = URL(fileURLWithPath: NSString(string: "~/Library/Input Methods/$(APP_NAME).app").expandingTildeInPath) as CFURL; print("TISRegisterInputSource:", TISRegisterInputSource(url)); for sid in ["com.keyling.inputmethod.Keyling", "com.keyling.inputmethod.Keyling.zh", "com.keyling.inputmethod.Keyling.en"] { let f = [kTISPropertyInputSourceID as String: sid] as CFDictionary; if let list = TISCreateInputSourceList(f, true)?.takeRetainedValue() as? [TISInputSource], let src = list.first { print("TISEnableInputSource(\(sid)):", TISEnableInputSource(src)) } }'
-	-killall KeyboardSettings TextInputMenuAgent TextInputSwitcher CursorUIViewService 2>/dev/null || true
+	-killall KeyboardSettings TextInputMenuAgent TextInputSwitcher CursorUIViewService imklaunchagent 2>/dev/null || true
 	@echo "✅ Installed and hot-registered $(INSTALL_DIR) (no logout required!)"
 
 uninstall:

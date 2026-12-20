@@ -614,6 +614,7 @@ struct FlexibleCandidateView: View {
                         .font(.system(size: typo.ipa_size, design: tr.ipa.hasPrefix("/") ? .monospaced : .default))
                         .foregroundColor(Color(hex: palette.text_secondary))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if slot.show_vocab_star {

@@ -482,6 +482,8 @@ impl ImeRuntime {
         if !trimmed.is_empty() {
             let phonetic = if target_lang.starts_with("zh") {
                 self.engine.chinese_to_pinyin(trimmed)
+            } else if target_lang.starts_with("en") {
+                self.engine.english_to_ipa(trimmed)
             } else {
                 String::new()
             };
@@ -1001,8 +1003,12 @@ impl ImeRuntime {
             let mut snap = base_snapshot;
             if let Some(mut res) = res_opt {
                 if !res.translations.is_empty() {
-                    if target_lang.starts_with("zh") && res.ipa.is_empty() {
-                        res.ipa = chinese_to_pinyin_from_map(&pinyin_map, &res.translations[0]);
+                    if res.ipa.is_empty() {
+                        if target_lang.starts_with("zh") {
+                            res.ipa = chinese_to_pinyin_from_map(&pinyin_map, &res.translations[0]);
+                        } else if target_lang.starts_with("en") {
+                            res.ipa = llime_engine::lookup_english_ipa_from_translations(&res.translations);
+                        }
                     }
                     if let Ok(mut guard) = slot.lock() {
                         *guard = AsyncTranslationState::Ready {
@@ -1080,10 +1086,14 @@ impl ImeRuntime {
                 AsyncTranslationState::Ready { result, .. }
                     if result.source_text == cand.text && !result.translations.is_empty() =>
                 {
-                    let phonetic = if result.ipa.is_empty()
-                        && self.active_target_lang().starts_with("zh")
-                    {
-                        self.engine.chinese_to_pinyin(&result.translations[0])
+                    let phonetic = if result.ipa.is_empty() {
+                        if self.active_target_lang().starts_with("zh") {
+                            self.engine.chinese_to_pinyin(&result.translations[0])
+                        } else if self.active_target_lang().starts_with("en") {
+                            llime_engine::lookup_english_ipa_from_translations(&result.translations)
+                        } else {
+                            String::new()
+                        }
                     } else {
                         result.ipa.clone()
                     };
@@ -1135,12 +1145,23 @@ impl ImeRuntime {
             self.config.translation_mode,
         ) {
             if !tr.translations.is_empty() {
+                let phonetic = if tr.ipa.is_empty() {
+                    if self.active_target_lang().starts_with("zh") {
+                        self.engine.chinese_to_pinyin(&tr.translations[0])
+                    } else if self.active_target_lang().starts_with("en") {
+                        llime_engine::lookup_english_ipa_from_translations(&tr.translations)
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    tr.ipa
+                };
                 return (
                     Some(UiTranslationPreview {
                         source_word: tr.source_text,
                         primary_translation: tr.translations[0].clone(),
                         all_translations: tr.translations,
-                        ipa: tr.ipa,
+                        ipa: phonetic,
                         pos: tr.pos,
                         meaning: tr.meaning,
                         example: tr.example,
@@ -1457,6 +1478,15 @@ impl ImeRuntime {
                     .map(|(i, tr)| {
                         let annotation = if active_target.starts_with("zh") {
                             self.engine.chinese_to_pinyin(tr)
+                        } else if active_target.starts_with("en") {
+                            let per_word = self.engine.english_to_ipa(tr);
+                            if !per_word.is_empty() {
+                                per_word
+                            } else if i == 0 && !p.ipa.is_empty() {
+                                p.ipa.clone()
+                            } else {
+                                p.pos.clone()
+                            }
                         } else if i == 0 && !p.ipa.is_empty() {
                             p.ipa.clone()
                         } else {
@@ -2251,5 +2281,60 @@ mod tests {
         assert_eq!(snap_en_em.translation_status, "disabled");
         let r_fire = rt.select_candidate_by_index(0);
         assert_eq!(r_fire.commit_text.as_deref(), Some("🔥"));
+    }
+
+    #[test]
+    fn chinese_to_english_always_populates_ipa_for_dict_and_external_translations() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // 1. External / Apple Offline Neural translation (`zh-CN` -> `en`) automatically gets IPA
+        for ch in "zhongguo".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let first_word = rt.snapshot().candidates[0].text.clone();
+        let snap_ext = rt.inject_external_translation(
+            &first_word,
+            "zh-CN",
+            "en",
+            "twist",
+            "apple-offline-neural",
+        );
+        let tr = snap_ext
+            .translation_preview
+            .expect("external translation preview present");
+        assert_eq!(tr.primary_translation, "twist");
+        assert_eq!(tr.ipa, "/twɪst/");
+
+        // 2. Multi-word phrase external translation also receives clean IPA
+        let snap_phrase = rt.inject_external_translation(
+            &first_word,
+            "zh-CN",
+            "en",
+            "good morning",
+            "apple-offline-neural",
+        );
+        assert_eq!(
+            snap_phrase.translation_preview.unwrap().ipa,
+            "/ɡʊd ˈmɔːrnɪŋ/"
+        );
+
+        // 3. Real CC-CEDICT word without hand-written IPA (`扭曲` -> `twist / warp / distort`)
+        let cedict_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/synced/cedict_ts.u8.gz");
+        if cedict_path.exists() {
+            let lex = StaticLexicon::load_with_external_dicts(None, Some(&cedict_path));
+            let eng = LanguageEngine::from_lexicon(lex);
+            let bi = eng
+                .lookup_bilingual("扭曲", "zh-CN", "en")
+                .expect("CC-CEDICT entry for 扭曲");
+            assert!(
+                !bi.ipa.is_empty() && bi.ipa.starts_with('/'),
+                "expected offline IPA for 扭曲 ({:?}), got {:?}",
+                bi.translations,
+                bi.ipa
+            );
+        }
     }
 }

@@ -154,6 +154,9 @@ impl StaticLexicon {
         let mut word_freq = HashMap::new();
         let mut seen_word_pinyin: HashSet<(String, String)> = HashSet::new();
 
+        // Pre-warm the 125k offline English IPA map during lexicon load (off the keystroke hot path)
+        crate::ipa::warm_up_english_ipa();
+
         // 0. Parse CC-CEDICT first as base bilingual map + tone-marked Chinese Pinyin index
         if let Some(cedict) = cedict_txt {
             parse_cedict_into(

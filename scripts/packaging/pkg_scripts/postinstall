@@ -12,7 +12,7 @@ CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
     CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
     if [ -n "$CONSOLE_UID" ]; then
-        launchctl asuser "$CONSOLE_UID" /bin/sh -c 'rm -f "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/com.apple.IntlDataCache"* "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/com.apple.scriptmanager2.le.cache" "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.IntlDataCache"* 2>/dev/null || true' 2>/dev/null || true
+        launchctl asuser "$CONSOLE_UID" /bin/sh -c 'find "$(getconf DARWIN_USER_CACHE_DIR)" -maxdepth 2 \( -name "com.apple.IntlDataCache*" -o -name "com.apple.scriptmanager2.le.cache" \) -delete 2>/dev/null || true' 2>/dev/null || true
         launchctl asuser "$CONSOLE_UID" /usr/bin/swift -e "
 import Carbon
 import Foundation
@@ -25,7 +25,7 @@ for sid in [\"com.keyling.inputmethod.Keyling\", \"com.keyling.inputmethod.Keyli
     }
 }
 " 2>/dev/null || true
-        launchctl asuser "$CONSOLE_UID" killall KeyboardSettings TextInputMenuAgent TextInputSwitcher CursorUIViewService 2>/dev/null || true
+        launchctl asuser "$CONSOLE_UID" killall KeyboardSettings TextInputMenuAgent TextInputSwitcher CursorUIViewService imklaunchagent 2>/dev/null || true
     fi
 fi
 

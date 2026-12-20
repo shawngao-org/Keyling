@@ -1527,6 +1527,10 @@ impl LanguageEngine {
     /// Instant (<0.01ms) exact local bilingual dictionary & idiomatic phrasebook lookup.
     /// Does NOT perform awkward literal word-by-word concatenation so novel multi-word sentences
     /// cleanly flow to Apple On-Device Offline Neural MT or Online/AI Translation engines!
+    pub fn english_to_ipa(&self, text: &str) -> String {
+        crate::ipa::lookup_english_ipa(text)
+    }
+
     pub fn lookup_bilingual(
         &self,
         text: &str,
@@ -1538,7 +1542,11 @@ impl LanguageEngine {
             return None;
         }
         if source_lang.starts_with("zh") && target_lang.starts_with("en") {
-            return self.lexicon.zh_to_en.get(trimmed).cloned();
+            let mut bi = self.lexicon.zh_to_en.get(trimmed).cloned()?;
+            if bi.ipa.is_empty() {
+                bi.ipa = crate::ipa::lookup_english_ipa_from_translations(&bi.translations);
+            }
+            return Some(bi);
         }
         if source_lang.starts_with("en") && target_lang.starts_with("zh") {
             let lower = trimmed.to_ascii_lowercase();
