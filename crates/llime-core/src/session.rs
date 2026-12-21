@@ -16,7 +16,7 @@ use llime_translate::{TranslationCoordinator, TranslationMode, TranslationResult
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,39 +43,54 @@ impl KeyEvent {
         if binding.is_empty() {
             return false;
         }
+        let has_plus = binding.contains('+');
         let mut req_ctrl = false;
         let mut req_shift = false;
         let mut req_alt = false;
         let mut req_cmd = false;
-        let mut req_key = String::new();
+        let mut req_key: &str = "";
 
         for part in binding.split('+') {
             let p = part.trim();
-            match p.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" => req_ctrl = true,
-                "shift" if binding.contains('+') => req_shift = true,
-                "alt" | "option" | "opt" => req_alt = true,
-                "cmd" | "command" | "meta" => req_cmd = true,
-                other => req_key = other.to_string(),
+            if p.eq_ignore_ascii_case("ctrl") || p.eq_ignore_ascii_case("control") {
+                req_ctrl = true;
+            } else if has_plus && p.eq_ignore_ascii_case("shift") {
+                req_shift = true;
+            } else if p.eq_ignore_ascii_case("alt")
+                || p.eq_ignore_ascii_case("option")
+                || p.eq_ignore_ascii_case("opt")
+            {
+                req_alt = true;
+            } else if p.eq_ignore_ascii_case("cmd")
+                || p.eq_ignore_ascii_case("command")
+                || p.eq_ignore_ascii_case("meta")
+            {
+                req_cmd = true;
+            } else {
+                req_key = p;
             }
         }
 
-        if !binding.contains('+') && matches!(req_key.as_str(), "shift" | "capslock") {
-            return self.key.eq_ignore_ascii_case(&req_key)
-                && (self.is_modifier_tap || req_key == "capslock")
+        if !has_plus
+            && (req_key.eq_ignore_ascii_case("shift") || req_key.eq_ignore_ascii_case("capslock"))
+        {
+            return self.key.eq_ignore_ascii_case(req_key)
+                && (self.is_modifier_tap || req_key.eq_ignore_ascii_case("capslock"))
                 && !self.ctrl
                 && !self.alt
                 && !self.cmd;
         }
 
-        let key_matches = self.key.eq_ignore_ascii_case(&req_key)
-            || (!self.text.is_empty() && self.text.eq_ignore_ascii_case(&req_key));
+        if self.ctrl != req_ctrl
+            || self.shift != req_shift
+            || self.alt != req_alt
+            || self.cmd != req_cmd
+        {
+            return false;
+        }
 
-        key_matches
-            && self.ctrl == req_ctrl
-            && self.shift == req_shift
-            && self.alt == req_alt
-            && self.cmd == req_cmd
+        self.key.eq_ignore_ascii_case(req_key)
+            || (!self.text.is_empty() && self.text.eq_ignore_ascii_case(req_key))
     }
 }
 
@@ -162,6 +177,15 @@ enum AsyncTranslationState {
     NotFound { source_text: String, gen_id: u64 },
 }
 
+struct PendingAsyncTranslation {
+    gen_id: u64,
+    source_text: String,
+    source_lang: String,
+    target_lang: String,
+    mode: TranslationMode,
+    local_fallback: Option<TranslationResult>,
+}
+
 pub type AsyncSnapshotCallback = Arc<dyn Fn(UiSnapshot) + Send + Sync>;
 
 /// Main cross-platform IME runtime combining Engine, Async Storage, Themes, Translation,
@@ -197,9 +221,11 @@ pub struct ImeRuntime {
     translation_gen: Arc<AtomicU64>,
     async_translation: Arc<Mutex<AsyncTranslationState>>,
     async_callback: Option<AsyncSnapshotCallback>,
+    pending_async_task: Option<PendingAsyncTranslation>,
 
     // Background-loaded / synced lexicon hot-swap slot (ZERO main-thread disk IO!)
     pending_lexicon: Arc<Mutex<Option<(StaticLexicon, Option<u64>)>>>,
+    pending_lexicon_ready: Arc<AtomicBool>,
     sync_status_message: Arc<Mutex<String>>,
     status_toast: Option<String>,
 }
@@ -301,7 +327,9 @@ impl ImeRuntime {
             translation_gen: Arc::new(AtomicU64::new(0)),
             async_translation: Arc::new(Mutex::new(AsyncTranslationState::Idle)),
             async_callback: None,
+            pending_async_task: None,
             pending_lexicon: Arc::new(Mutex::new(None)),
+            pending_lexicon_ready: Arc::new(AtomicBool::new(false)),
             sync_status_message: Arc::new(Mutex::new("已就绪".to_string())),
             status_toast: None,
         }
@@ -309,6 +337,7 @@ impl ImeRuntime {
 
     fn spawn_background_lexicon_and_scheduler(&self) {
         let pending = Arc::clone(&self.pending_lexicon);
+        let pending_ready = Arc::clone(&self.pending_lexicon_ready);
         let status_msg = Arc::clone(&self.sync_status_message);
         let translator = Arc::clone(&self.translator);
         let auto_sync = self.config.dict_auto_sync_enabled;
@@ -333,6 +362,7 @@ impl ImeRuntime {
                     let bi_count = loaded_lex.zh_to_en.len();
                     if let Ok(mut slot) = pending.lock() {
                         *slot = Some((loaded_lex, None));
+                        pending_ready.store(true, Ordering::Release);
                     }
                     if let Ok(mut s) = status_msg.lock() {
                         *s = format!("已加载 {} 拼音词条 · {} 双语词条", count, bi_count);
@@ -364,6 +394,7 @@ impl ImeRuntime {
                                 let synced_ts = now_unix_secs();
                                 if let Ok(mut slot) = pending.lock() {
                                     *slot = Some((loaded_lex, Some(synced_ts)));
+                                    pending_ready.store(true, Ordering::Release);
                                 }
                                 if let Ok(mut s) = status_msg.lock() {
                                     *s = format!(
@@ -397,6 +428,7 @@ impl ImeRuntime {
             return false;
         }
         let pending = Arc::clone(&self.pending_lexicon);
+        let pending_ready = Arc::clone(&self.pending_lexicon_ready);
         let status_msg = Arc::clone(&self.sync_status_message);
         let google_url = self.config.dict_google_source_url.clone();
         let cedict_url = self.config.dict_cedict_source_url.clone();
@@ -418,6 +450,7 @@ impl ImeRuntime {
                         let synced_ts = now_unix_secs();
                         if let Ok(mut slot) = pending.lock() {
                             *slot = Some((loaded_lex, Some(synced_ts)));
+                            pending_ready.store(true, Ordering::Release);
                         }
                         if let Ok(mut s) = status_msg.lock() {
                             *s = format!("同步完成：{} 词条 · {} 双语词条", count, bi_count);
@@ -436,8 +469,12 @@ impl ImeRuntime {
 
     /// Atomically swap in any lexicon freshly loaded or synced on the background thread (O(1), non-blocking).
     fn apply_pending_lexicon_if_ready(&mut self) {
+        if !self.pending_lexicon_ready.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut guard) = self.pending_lexicon.try_lock() {
             if let Some((new_lex, synced_ts)) = guard.take() {
+                self.pending_lexicon_ready.store(false, Ordering::Release);
                 self.engine.lexicon = new_lex;
                 if let Some(ts) = synced_ts {
                     self.config.dict_last_sync_secs = ts;
@@ -949,7 +986,8 @@ impl ImeRuntime {
         self.refresh_async_translation_if_needed();
     }
 
-    fn refresh_async_translation_if_needed(&self) {
+    fn refresh_async_translation_if_needed(&mut self) {
+        self.pending_async_task = None;
         let gen_id = self.translation_gen.fetch_add(1, Ordering::SeqCst) + 1;
         if !self.is_learning_active() {
             if let Ok(mut guard) = self.async_translation.lock() {
@@ -1006,16 +1044,41 @@ impl ImeRuntime {
             };
         }
 
+        // Defer spawning until `response()` builds the single `UiSnapshot` so we NEVER build `snapshot()` twice per keystroke!
+        self.pending_async_task = Some(PendingAsyncTranslation {
+            gen_id,
+            source_text,
+            source_lang,
+            target_lang,
+            mode,
+            local_fallback,
+        });
+    }
+
+    fn spawn_pending_async_translation(&mut self, base_snapshot: &UiSnapshot) {
+        let Some(pending) = self.pending_async_task.take() else {
+            return;
+        };
         let translator = Arc::clone(&self.translator);
         let slot = Arc::clone(&self.async_translation);
         let gen_counter = Arc::clone(&self.translation_gen);
         let pinyin_map = Arc::clone(&self.engine.lexicon.zh_to_pinyin);
         let cb = self.async_callback.clone();
-        let base_snapshot = self.snapshot();
+        let base_snapshot = base_snapshot.clone();
         let enable_ai_polish = self.config.enable_ai_polish_grammar;
+        let PendingAsyncTranslation {
+            gen_id,
+            source_text,
+            source_lang,
+            target_lang,
+            mode,
+            local_fallback,
+        } = pending;
 
         self.tokio_rt.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            // 140ms debounce avoids churning background sockets/workers during rapid burst typing (~60-110ms/key)
+            // while remaining visually instantaneous the moment the user pauses.
+            tokio::time::sleep(std::time::Duration::from_millis(140)).await;
             if gen_counter.load(Ordering::SeqCst) != gen_id {
                 return;
             }
@@ -1443,6 +1506,7 @@ impl ImeRuntime {
         self.page = 0;
         self.pending_phrase_pinyin.clear();
         self.pending_phrase_text.clear();
+        self.pending_async_task = None;
         self.translation_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = self.async_translation.lock() {
             *guard = AsyncTranslationState::Idle;
@@ -1607,18 +1671,20 @@ impl ImeRuntime {
     }
 
     fn response(
-        &self,
+        &mut self,
         handled: bool,
         commit_text: Option<String>,
         move_cursor_left: u32,
         delete_forward: u32,
     ) -> KeyResponse {
+        let snap = self.snapshot();
+        self.spawn_pending_async_translation(&snap);
         KeyResponse {
             handled,
             commit_text,
             move_cursor_left,
             delete_forward,
-            snapshot: self.snapshot(),
+            snapshot: snap,
         }
     }
 

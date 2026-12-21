@@ -112,6 +112,39 @@ pub unsafe extern "C" fn llime_handle_key_json(
     to_c_string(json)
 }
 
+/// Zero-JSON-decode native C ABI fast-path for keystrokes.
+/// `mods_mask` bits: 0 = shift, 1 = ctrl, 2 = alt, 3 = cmd.
+#[no_mangle]
+pub unsafe extern "C" fn llime_handle_key_fast(
+    handle: *mut LlimeHandle,
+    key: *const c_char,
+    text: *const c_char,
+    mods_mask: u8,
+    is_modifier_tap: bool,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("{}".into());
+    }
+    let key_str = from_c_str(key).unwrap_or("");
+    let text_str = from_c_str(text).unwrap_or("");
+    let ev = KeyEvent {
+        key: key_str.to_string(),
+        text: text_str.to_string(),
+        shift: (mods_mask & 1) != 0,
+        ctrl: (mods_mask & 2) != 0,
+        alt: (mods_mask & 4) != 0,
+        cmd: (mods_mask & 8) != 0,
+        is_modifier_tap,
+    };
+    let h = &*handle;
+    let Ok(mut rt) = h.runtime.lock() else {
+        return to_c_string("{}".into());
+    };
+    let resp = rt.handle_key(&ev);
+    let json = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
+    to_c_string(json)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn llime_get_snapshot_json(handle: *mut LlimeHandle) -> *mut c_char {
     if handle.is_null() {
@@ -675,6 +708,13 @@ mod tests {
             let resp_str = CStr::from_ptr(resp_ptr).to_str().unwrap().to_string();
             llime_string_free(resp_ptr);
             assert!(resp_str.contains(r#""handled":true"#));
+
+            let key_g = CString::new("g").unwrap();
+            let fast_ptr = llime_handle_key_fast(h, key_g.as_ptr(), key_g.as_ptr(), 0, false);
+            let fast_str = CStr::from_ptr(fast_ptr).to_str().unwrap().to_string();
+            llime_string_free(fast_ptr);
+            assert!(fast_str.contains(r#""handled":true"#));
+            assert!(fast_str.contains(r#""preedit":"zg""#));
 
             let theme_ptr = llime_get_active_theme_json(h);
             let theme_str = CStr::from_ptr(theme_ptr).to_str().unwrap().to_string();

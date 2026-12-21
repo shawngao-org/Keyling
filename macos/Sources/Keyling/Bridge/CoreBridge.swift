@@ -477,6 +477,9 @@ final class LlimeBridge {
     private let handle: OpaquePointer
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let cacheLock = NSLock()
+    private var cachedConfig: AppConfigDTO?
+    private var cachedActiveTheme: ThemeDefinitionDTO?
     var onAsyncSnapshot: ((UiSnapshotDTO) -> Void)?
 
     private init() {
@@ -486,8 +489,9 @@ final class LlimeBridge {
             guard let ctx = ctx, let jsonPtr = jsonPtr else { return }
             let bridge = Unmanaged<LlimeBridge>.fromOpaque(ctx).takeUnretainedValue()
             let json = String(cString: jsonPtr)
+            let localDecoder = JSONDecoder()
             if let data = json.data(using: .utf8),
-               let snap = try? bridge.decoder.decode(UiSnapshotDTO.self, from: data) {
+               let snap = try? localDecoder.decode(UiSnapshotDTO.self, from: data) {
                 DispatchQueue.main.async {
                     bridge.onAsyncSnapshot?(snap)
                 }
@@ -505,14 +509,52 @@ final class LlimeBridge {
         return String(cString: ptr)
     }
 
+    private func invalidateCaches() {
+        cacheLock.lock()
+        cachedConfig = nil
+        cachedActiveTheme = nil
+        cacheLock.unlock()
+    }
+
     func handleKey(_ event: KeyEventDTO) -> KeyResponseDTO? {
-        guard let data = try? encoder.encode(event),
-              let json = String(data: data, encoding: .utf8) else { return nil }
-        let respJson = json.withCString { cstr in
-            consumeString(llime_handle_key_json(handle, cstr))
+        var modsMask: UInt8 = 0
+        if event.shift { modsMask |= 1 }
+        if event.ctrl { modsMask |= 2 }
+        if event.alt { modsMask |= 4 }
+        if event.cmd { modsMask |= 8 }
+        let respJson = event.key.withCString { keyPtr in
+            event.text.withCString { textPtr in
+                consumeString(
+                    llime_handle_key_fast(handle, keyPtr, textPtr, modsMask, event.is_modifier_tap)
+                )
+            }
         }
-        guard let respData = respJson.data(using: .utf8) else { return nil }
-        return try? decoder.decode(KeyResponseDTO.self, from: respData)
+        guard let respData = respJson.data(using: .utf8),
+              let resp = try? decoder.decode(KeyResponseDTO.self, from: respData) else { return nil }
+
+        // Keep cached config synchronized when an in-session shortcut toggles mode/punctuation
+        if resp.snapshot.status_toast != nil {
+            cacheLock.lock()
+            cachedConfig = nil
+            cacheLock.unlock()
+        } else {
+            cacheLock.lock()
+            if var cfg = cachedConfig {
+                if cfg.input_mode != resp.snapshot.input_mode
+                    || cfg.translation_mode != resp.snapshot.translation_mode
+                    || cfg.active_theme_id != resp.snapshot.active_theme_id {
+                    cfg.input_mode = resp.snapshot.input_mode
+                    cfg.translation_mode = resp.snapshot.translation_mode
+                    if cfg.active_theme_id != resp.snapshot.active_theme_id {
+                        cfg.active_theme_id = resp.snapshot.active_theme_id
+                        cachedActiveTheme = nil
+                    }
+                    cachedConfig = cfg
+                }
+            }
+            cacheLock.unlock()
+        }
+        return resp
     }
 
     func snapshot() -> UiSnapshotDTO? {
@@ -540,29 +582,63 @@ final class LlimeBridge {
     }
 
     func getConfig() -> AppConfigDTO? {
+        cacheLock.lock()
+        if let cached = cachedConfig {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let json = consumeString(llime_get_config_json(handle))
-        guard let data = json.data(using: .utf8) else { return nil }
-        return try? decoder.decode(AppConfigDTO.self, from: data)
+        guard let data = json.data(using: .utf8),
+              let cfg = try? decoder.decode(AppConfigDTO.self, from: data) else { return nil }
+        cacheLock.lock()
+        cachedConfig = cfg
+        cacheLock.unlock()
+        return cfg
     }
 
     @discardableResult
     func updateConfig(_ config: AppConfigDTO) -> Bool {
         guard let data = try? encoder.encode(config),
               let json = String(data: data, encoding: .utf8) else { return false }
-        return json.withCString { cstr in
+        let ok = json.withCString { cstr in
             llime_update_config_json(handle, cstr)
         }
+        if ok {
+            cacheLock.lock()
+            let themeChanged = cachedConfig?.active_theme_id != config.active_theme_id
+            cachedConfig = config
+            if themeChanged {
+                cachedActiveTheme = nil
+            }
+            cacheLock.unlock()
+        }
+        return ok
     }
 
     @discardableResult
     func reloadFromDisk() -> Bool {
-        llime_reload_from_disk(handle)
+        let ok = llime_reload_from_disk(handle)
+        invalidateCaches()
+        return ok
     }
 
     func getActiveTheme() -> ThemeDefinitionDTO? {
+        cacheLock.lock()
+        if let cached = cachedActiveTheme {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let json = consumeString(llime_get_active_theme_json(handle))
-        guard let data = json.data(using: .utf8) else { return nil }
-        return try? decoder.decode(ThemeDefinitionDTO.self, from: data)
+        guard let data = json.data(using: .utf8),
+              let theme = try? decoder.decode(ThemeDefinitionDTO.self, from: data) else { return nil }
+        cacheLock.lock()
+        cachedActiveTheme = theme
+        cacheLock.unlock()
+        return theme
     }
 
     func listThemes() -> [ThemeMetaDTO] {
@@ -585,6 +661,7 @@ final class LlimeBridge {
 
     func reloadThemes() -> [ThemeDefinitionDTO] {
         let json = consumeString(llime_reload_themes_json(handle))
+        invalidateCaches()
         guard let data = json.data(using: .utf8),
               let list = try? decoder.decode([ThemeDefinitionDTO].self, from: data) else { return [] }
         return list
@@ -594,6 +671,7 @@ final class LlimeBridge {
         let json = path.withCString { cstr in
             consumeString(llime_import_theme_path(handle, cstr))
         }
+        invalidateCaches()
         guard let data = json.data(using: .utf8),
               let res = try? decoder.decode(ThemeMutationResultDTO.self, from: data) else {
             return ThemeMutationResultDTO(ok: false, meta: nil, error: "导入响应解析失败")
@@ -609,6 +687,7 @@ final class LlimeBridge {
         let respJson = jsonStr.withCString { cstr in
             consumeString(llime_save_theme_json(handle, cstr))
         }
+        invalidateCaches()
         guard let respData = respJson.data(using: .utf8),
               let res = try? decoder.decode(ThemeMutationResultDTO.self, from: respData) else {
             return ThemeMutationResultDTO(ok: false, meta: nil, error: "保存响应解析失败")
@@ -620,6 +699,7 @@ final class LlimeBridge {
         let json = id.withCString { cstr in
             consumeString(llime_delete_theme(handle, cstr))
         }
+        invalidateCaches()
         guard let data = json.data(using: .utf8),
               let res = try? decoder.decode(ThemeMutationResultDTO.self, from: data) else {
             return ThemeMutationResultDTO(ok: false, meta: nil, error: "删除响应解析失败")

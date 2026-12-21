@@ -81,6 +81,19 @@ pub fn valid_initials() -> &'static HashSet<&'static str> {
     })
 }
 
+pub fn syllable_prefixes() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| {
+        let mut prefixes = HashSet::with_capacity(640);
+        for &syl in valid_syllables() {
+            for len in 1..=syl.len() {
+                prefixes.insert(&syl[..len]);
+            }
+        }
+        prefixes
+    })
+}
+
 pub fn is_valid_syllable(s: &str) -> bool {
     valid_syllables().contains(s)
 }
@@ -89,7 +102,7 @@ pub fn is_syllable_prefix(s: &str) -> bool {
     if s.is_empty() {
         return false;
     }
-    valid_syllables().iter().any(|syl| syl.starts_with(s))
+    syllable_prefixes().contains(s)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +222,8 @@ fn segment_continuous(s: &str, max_paths: usize) -> Vec<Vec<String>> {
     }];
     let mut results: Vec<(i32, Vec<String>)> = Vec::new();
     let mut seen: HashSet<Vec<String>> = HashSet::new();
+    let mut pos_visits: Vec<usize> = vec![0; n + 1];
+    let per_pos_cap = (max_paths * 3).max(8);
 
     let mut expansions = 0usize;
     while !frontier.is_empty() && results.len() < max_paths && expansions < 256 {
@@ -228,6 +243,11 @@ fn segment_continuous(s: &str, max_paths: usize) -> Vec<Vec<String>> {
             }
             continue;
         }
+
+        if pos_visits[cur.pos] >= per_pos_cap {
+            continue;
+        }
+        pos_visits[cur.pos] += 1;
 
         for (next_pos, seg, edge_cost) in &edges[cur.pos] {
             let mut next_path = cur.path.clone();

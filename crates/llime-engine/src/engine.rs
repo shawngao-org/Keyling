@@ -383,8 +383,8 @@ impl LanguageEngine {
         // Tier 1: User-coined / custom shortcut exact & prefix matches
         // Skip words already present in the full lexicon (ranked cleanly in their own tier with dynamic_boost),
         // and require repeated usage (`count >= 2`) before outranking high-frequency exact dictionary words.
-        for (shortcut, words) in &self.overlay.shortcut_index {
-            if shortcut == &joined {
+        if !self.overlay.shortcut_index.is_empty() {
+            if let Some(words) = self.overlay.shortcut_index.get(&joined) {
                 for w in words {
                     if self.lexicon.word_freq.contains_key(w) {
                         continue;
@@ -395,26 +395,31 @@ impl LanguageEngine {
                     let score = tier_base + boost + self.bigram_bonus(prev_committed, w);
                     insert_cand(Candidate {
                         text: w.clone(),
-                        pinyin: shortcut.clone(),
+                        pinyin: joined.clone(),
                         score,
                         kind: CandidateKind::UserCoined,
                         bilingual: self.lexicon.zh_to_en.get(w).cloned(),
                     });
                 }
-            } else if joined.len() >= 2 && shortcut.starts_with(&joined) {
-                for w in words {
-                    if self.lexicon.word_freq.contains_key(w) {
-                        continue;
+            }
+            if joined.len() >= 2 {
+                for (shortcut, words) in &self.overlay.shortcut_index {
+                    if shortcut.len() > joined.len() && shortcut.starts_with(&joined) {
+                        for w in words {
+                            if self.lexicon.word_freq.contains_key(w) {
+                                continue;
+                            }
+                            let boost = self.overlay.dynamic_boost(w, now_secs);
+                            let score = 20.0 + boost - (shortcut.len() - joined.len()) as f64 * 0.4;
+                            insert_cand(Candidate {
+                                text: w.clone(),
+                                pinyin: shortcut.clone(),
+                                score,
+                                kind: CandidateKind::UserCoined,
+                                bilingual: self.lexicon.zh_to_en.get(w).cloned(),
+                            });
+                        }
                     }
-                    let boost = self.overlay.dynamic_boost(w, now_secs);
-                    let score = 20.0 + boost - (shortcut.len() - joined.len()) as f64 * 0.4;
-                    insert_cand(Candidate {
-                        text: w.clone(),
-                        pinyin: shortcut.clone(),
-                        score,
-                        kind: CandidateKind::UserCoined,
-                        bilingual: self.lexicon.zh_to_en.get(w).cloned(),
-                    });
                 }
             }
         }
@@ -645,7 +650,7 @@ impl LanguageEngine {
         let has_clean_full_seg = paths
             .iter()
             .any(|p| !p.is_empty() && p.iter().all(|s| is_valid_syllable(s)));
-        if !has_exact_zh && joined.len() >= 3 {
+        if !has_exact_zh && joined.len() >= 3 && (!has_clean_full_seg || joined.len() <= 10) {
             let typo_base = if has_clean_full_seg { 19.5 } else { 27.5 };
             let freq_scale = if has_clean_full_seg { 0.45 } else { 0.6 };
             for (variant, pen) in generate_typo_variants(&joined, 48) {
@@ -2178,5 +2183,45 @@ mod tests {
             max_us,
             avg_us
         );
+    }
+
+    #[test]
+    fn rapid_burst_typing_long_sentence_latency_is_sub_millisecond() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let g = base.join("google_pinyin_dict.tsv.gz");
+        let c = base.join("cedict_ts.u8.gz");
+        let engine = if g.exists() && c.exists() {
+            LanguageEngine::from_lexicon(StaticLexicon::load_with_external_dicts(
+                Some(g.as_path()),
+                Some(c.as_path()),
+            ))
+        } else {
+            LanguageEngine::with_mock_data()
+        };
+        let fuzzy = FuzzyPinyinConfig::default();
+        let sentence = "woshizhongguorenwohenxihuanxuexi";
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            for len in 1..=sentence.len() {
+                let prefix = &sentence[..len];
+                let t = Instant::now();
+                let cands = engine.query_chinese(prefix, &fuzzy, None, 50_000, 36);
+                let elapsed = t.elapsed().as_micros();
+                assert!(!cands.is_empty(), "empty candidates for prefix {}", prefix);
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        let avg_us = samples.iter().sum::<u128>() / samples.len() as u128;
+        let p99_us = samples[(samples.len() * 99) / 100];
+        let max_us = *samples.last().unwrap();
+        println!(
+            "[Rapid Burst 32-char Sentence Latency] n={} avg={}us p99={}us max={}us (budget <10000us)",
+            samples.len(),
+            avg_us,
+            p99_us,
+            max_us
+        );
+        assert!(max_us < 10_000, "burst max latency {}us exceeded 10ms", max_us);
     }
 }

@@ -335,7 +335,7 @@ final class LLIMKInputController: IMKInputController {
         }
 
         if let theme = bridge.getActiveTheme() {
-            panel.update(snapshot: resp.snapshot, theme: theme, client: sender)
+            panel.update(snapshot: resp.snapshot, theme: theme, client: sender, anchorMoved: didCommit)
         }
 
         // If exact local dictionary missed a word/sentence, check Apple On-Device Offline Neural MT

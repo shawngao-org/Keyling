@@ -20,6 +20,13 @@ void llime_string_free(char *ptr);
 void llime_set_async_callback(LlimeHandle *handle, void *ctx, LlimeAsyncCallback cb);
 
 char *llime_handle_key_json(LlimeHandle *handle, const char *key_event_json);
+char *llime_handle_key_fast(
+    LlimeHandle *handle,
+    const char *key,
+    const char *text,
+    uint8_t mods_mask,
+    bool is_modifier_tap
+);
 char *llime_get_snapshot_json(LlimeHandle *handle);
 char *llime_reset_composition(LlimeHandle *handle);
 char *llime_toggle_expand(LlimeHandle *handle);
