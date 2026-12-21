@@ -387,8 +387,9 @@ final class LLIMKInputController: IMKInputController {
         // Keep macOS top menu bar icon (MenuIconZh.pdf vs MenuIconEn.pdf) synchronized with in-session Shift/CapsLock toggles
         syncSystemInputMode(mode: resp.snapshot.input_mode, client: sender)
 
-        // If exact local dictionary missed a word/sentence, check Apple On-Device Offline Neural MT
-        // for ANY installed (sourceLang -> targetLang) pair (~30ms offline on Apple Neural Engine)!
+        // If exact local dictionary missed a word/sentence, check local on-device neural MT:
+        // 1. Mozilla Bergamot WASM offline NMT (when enabled by user & model pair installed; works on macOS 13–26!)
+        // 2. Apple On-Device Offline Neural MT (macOS 26+ when language pack installed)
         let st = resp.snapshot.translation_status
         if (st == "loading" || st == "offline_not_found" || st == "not_found"),
            !resp.snapshot.target_language_focused,
@@ -396,20 +397,42 @@ final class LLIMKInputController: IMKInputController {
             let selectedWord = resp.snapshot.candidates[resp.snapshot.selected_index].text
             let sourceLang = resp.snapshot.source_lang
             let targetLang = resp.snapshot.learning_target_lang
-            AppleOfflineTranslator.shared.translateOfflineIfAvailable(
-                text: selectedWord,
-                sourceLang: sourceLang,
-                targetLang: targetLang
-            ) { [weak self] translated in
-                guard let self = self, let translated = translated else { return }
-                if let updatedSnap = self.bridge.injectExternalTranslation(
-                    sourceText: selectedWord,
+            let useBergamot = bridge.getConfig()?.enable_bergamot_offline == true
+                && BergamotOfflineTranslator.shared.hasInstalledRoute(sourceLang: sourceLang, targetLang: targetLang)
+
+            if useBergamot {
+                BergamotOfflineTranslator.shared.translateOffline(
+                    text: selectedWord,
                     sourceLang: sourceLang,
-                    targetLang: targetLang,
-                    translation: translated,
-                    providerId: "apple-offline-neural"
-                ), let theme = self.bridge.getActiveTheme() {
-                    self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
+                    targetLang: targetLang
+                ) { [weak self] translated in
+                    guard let self = self, let translated = translated else { return }
+                    if let updatedSnap = self.bridge.injectExternalTranslation(
+                        sourceText: selectedWord,
+                        sourceLang: sourceLang,
+                        targetLang: targetLang,
+                        translation: translated,
+                        providerId: "bergamot-offline"
+                    ), let theme = self.bridge.getActiveTheme() {
+                        self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
+                    }
+                }
+            } else {
+                AppleOfflineTranslator.shared.translateOfflineIfAvailable(
+                    text: selectedWord,
+                    sourceLang: sourceLang,
+                    targetLang: targetLang
+                ) { [weak self] translated in
+                    guard let self = self, let translated = translated else { return }
+                    if let updatedSnap = self.bridge.injectExternalTranslation(
+                        sourceText: selectedWord,
+                        sourceLang: sourceLang,
+                        targetLang: targetLang,
+                        translation: translated,
+                        providerId: "apple-offline-neural"
+                    ), let theme = self.bridge.getActiveTheme() {
+                        self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
+                    }
                 }
             }
         }
@@ -506,7 +529,17 @@ final class LLIMKInputController: IMKInputController {
         clipItem.target = self
         menu.addItem(clipItem)
 
-        let prefsItem = NSMenuItem(title: l10n.t(.menuPreferences), action: #selector(openPreferencesMenu(_:)), keyEquivalent: ",")
+        if let available = UpdateChecker.shared.cachedAvailableUpdate() {
+            let updateItem = NSMenuItem(
+                title: l10n.menuUpdateAvailable(available.version),
+                action: #selector(openUpdatePromptMenu(_:)),
+                keyEquivalent: ""
+            )
+            updateItem.target = self
+            menu.addItem(updateItem)
+        }
+
+        let prefsItem = NSMenuItem(title: l10n.t(.menuPreferences), action: #selector(openPreferencesMenu(_:)), keyEquivalent: "")
         prefsItem.target = self
         menu.addItem(prefsItem)
 
@@ -633,6 +666,11 @@ final class LLIMKInputController: IMKInputController {
     @objc func openPreferencesMenu(_ sender: Any?) {
         os_log("Menu action: openPreferencesMenu", log: Self.menuLog, type: .default)
         PreferencesWindowController.shared.openFromIMK()
+    }
+
+    @objc func openUpdatePromptMenu(_ sender: Any?) {
+        os_log("Menu action: openUpdatePromptMenu", log: Self.menuLog, type: .default)
+        UpdatePromptWindowController.shared.openPromptFromIMK()
     }
 }
 

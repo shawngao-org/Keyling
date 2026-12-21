@@ -476,29 +476,56 @@ struct FlexibleCandidateView: View {
         palette: ColorPaletteDTO
     ) -> some View {
         if snap.expanded {
-            // macOS-native-style Expanded Multi-Row Candidate Grid
-            let cols = Array(
-                repeating: GridItem(.flexible(minimum: 64), spacing: layout.candidate_spacing),
-                count: max(2, layout.expanded_grid_columns)
-            )
-            VStack(alignment: .leading, spacing: 6) {
-                LazyVGrid(columns: cols, alignment: .leading, spacing: 6) {
-                    ForEach(Array(snap.candidates.enumerated()), id: \.offset) { idx, cand in
-                        candidatePill(
-                            cand: cand,
-                            isSelected: idx == snap.selected_index,
-                            showIndex: slot.show_index,
-                            typo: typo,
-                            palette: palette,
-                            onTap: { onSelectCandidate?(snap.page * max(1, snap.page_size) + idx) }
+            // Apple macOS-style Expanded Multi-Row Candidate Grid:
+            // Only the focused row displays 1..N (N <= 9) index numbers and receives digit-key selection.
+            let cols = min(9, max(3, snap.grid_columns))
+            let total = snap.candidates.count
+            let rowCount = max(1, (total + cols - 1) / cols)
+            let activeRow = snap.selected_index / cols
+            let activeRowStart = activeRow * cols
+            let activeRowLen = max(1, min(cols, total - activeRowStart))
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(0..<rowCount, id: \.self) { rowIdx in
+                    let rowStart = rowIdx * cols
+                    let rowEnd = min(rowStart + cols, total)
+                    let isRowActive = (rowIdx == activeRow)
+                    if rowStart < rowEnd {
+                        HStack(alignment: .center, spacing: layout.candidate_spacing) {
+                            ForEach(rowStart..<rowEnd, id: \.self) { idx in
+                                let cand = snap.candidates[idx]
+                                candidatePill(
+                                    cand: cand,
+                                    isSelected: idx == snap.selected_index,
+                                    showIndex: slot.show_index,
+                                    typo: typo,
+                                    palette: palette,
+                                    onTap: { onSelectCandidate?(snap.page * max(1, snap.page_size) + idx) }
+                                )
+                                .frame(minWidth: 46, alignment: .leading)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isRowActive ? Color(hex: palette.highlight_bg).opacity(0.28) : Color.clear)
                         )
                     }
                 }
-                .frame(maxWidth: 460)
 
                 if slot.show_expand_button {
-                    HStack {
+                    HStack(spacing: 8) {
+                        Text(
+                            snap.input_mode == "english"
+                                ? "↑↓ Row · 1-\(activeRowLen) Pick"
+                                : "↑↓ 换行 · 1-\(activeRowLen) 选当前行"
+                        )
+                        .font(.system(size: max(10, typo.index_size - 0.5)))
+                        .foregroundColor(Color(hex: palette.text_muted))
+
                         Spacer()
+
                         Label(snap.input_mode == "english" ? "Collapse" : "收起", systemImage: "chevron.up")
                             .font(.system(size: typo.index_size))
                             .foregroundColor(Color(hex: palette.text_secondary))
@@ -507,6 +534,7 @@ struct FlexibleCandidateView: View {
                             .contentShape(Rectangle())
                             .overlay(FirstMouseClickOverlay { onToggleExpand?() })
                     }
+                    .padding(.top, 2)
                 }
             }
         } else if snap.orientation == "vertical" {
@@ -579,7 +607,7 @@ struct FlexibleCandidateView: View {
         onTap: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 4) {
-            if showIndex {
+            if showIndex && cand.index > 0 {
                 Text("\(cand.index).")
                     .font(.system(size: typo.index_size, weight: .medium))
                     .foregroundColor(

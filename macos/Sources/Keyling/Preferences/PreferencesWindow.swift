@@ -13,6 +13,12 @@ final class PreferencesWindowController {
     /// Launches the standalone nested helper app (`KeylingPreferences.app`) in its own process with
     /// a separate bundle identifier so macOS NEVER deactivates the IMK server or switches the input method.
     func openFromIMK() {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.keyling.preferences")
+        if !running.isEmpty {
+            LlimeIPC.notifyShowPreferences()
+            return
+        }
+
         let helperURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Helpers/KeylingPreferences.app")
         if FileManager.default.fileExists(atPath: helperURL.path) {
@@ -75,6 +81,14 @@ final class PreferencesStore: ObservableObject {
     @Published var vocab: [VocabEntryDTO] = []
     @Published var dictStats: DictStatsDTO?
     @Published var appleTranslationStatus: AppleOfflineTranslator.AvailabilityStatus = AppleOfflineTranslator.shared.status
+    @Published var bergamotStatus: BergamotOfflineTranslator.ModelStatus = BergamotOfflineTranslator.shared.inspectStatus()
+    @Published var bergamotDownloading: Bool = false
+    @Published var bergamotDownloadProgress: Double = 0.0
+    @Published var bergamotDownloadDetail: String = ""
+    @Published var availableUpdate: ReleaseUpdateInfo? = UpdateChecker.shared.cachedAvailableUpdate()
+    @Published var isCheckingUpdate: Bool = false
+    @Published var updateStatusText: String = ""
+    @Published var updateStatusIsError: Bool = false
     @Published var apiKeyDrafts: [String: String] = [:]
     @Published var statusMessage: String = ""
     @Published var statusIsError: Bool = false
@@ -128,6 +142,8 @@ final class PreferencesStore: ObservableObject {
         reloadAll()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.dictStats = self?.bridge.getDictStats()
+            // Quietly refresh GitHub Release status in Preferences (even when popups are muted!)
+            self?.checkForUpdates(forceNetwork: false)
         }
         externalChangeObserver = NotificationCenter.default.addObserver(
             forName: .llimeConfigDidChange,
@@ -155,9 +171,94 @@ final class PreferencesStore: ObservableObject {
         plugins = bridge.listPlugins()
         vocab = bridge.listVocab()
         dictStats = bridge.getDictStats()
+        availableUpdate = UpdateChecker.shared.cachedAvailableUpdate()
+        bergamotStatus = BergamotOfflineTranslator.shared.inspectStatus()
         AppleOfflineTranslator.shared.refreshAvailability { [weak self] st in
             self?.appleTranslationStatus = st
         }
+    }
+
+    func checkForUpdates(forceNetwork: Bool) {
+        guard !isCheckingUpdate else { return }
+        if !config.network_enabled {
+            availableUpdate = UpdateChecker.shared.cachedAvailableUpdate()
+            if forceNetwork {
+                updateStatusText = L10n.shared.t(.updateOfflineHint)
+                updateStatusIsError = true
+            }
+            return
+        }
+
+        isCheckingUpdate = true
+        if forceNetwork {
+            updateStatusText = ""
+            updateStatusIsError = false
+        }
+
+        UpdateChecker.shared.checkForUpdates(forceNetwork: forceNetwork) { [weak self] result in
+            guard let self = self else { return }
+            self.isCheckingUpdate = false
+            switch result {
+            case .updateAvailable(let info):
+                self.availableUpdate = info
+                self.updateStatusText = L10n.shared.updateAvailableSummary(
+                    latest: info.version,
+                    current: UpdateChecker.currentAppVersion
+                )
+                self.updateStatusIsError = false
+            case .upToDate:
+                self.availableUpdate = nil
+                if forceNetwork {
+                    self.updateStatusText = L10n.shared.t(.updateUpToDate)
+                    self.updateStatusIsError = false
+                }
+            case .offline:
+                self.availableUpdate = UpdateChecker.shared.cachedAvailableUpdate()
+                if forceNetwork {
+                    self.updateStatusText = L10n.shared.t(.updateOfflineHint)
+                    self.updateStatusIsError = true
+                }
+            case .failure(let msg):
+                self.availableUpdate = UpdateChecker.shared.cachedAvailableUpdate()
+                if forceNetwork {
+                    self.updateStatusText = L10n.shared.updateCheckFailed(msg)
+                    self.updateStatusIsError = true
+                }
+            }
+        }
+    }
+
+    func downloadBergamotZhEn() {
+        guard !bergamotDownloading else { return }
+        bergamotDownloading = true
+        bergamotDownloadProgress = 0.02
+        bergamotDownloadDetail = "models.json"
+        BergamotOfflineTranslator.shared.downloadPairs(["zh-en", "en-zh"]) { [weak self] prog, detail in
+            self?.bergamotDownloadProgress = prog
+            self?.bergamotDownloadDetail = detail
+        } completion: { [weak self] result in
+            guard let self = self else { return }
+            self.bergamotDownloading = false
+            switch result {
+            case .success(let st):
+                self.bergamotStatus = st
+                if !self.config.enable_bergamot_offline {
+                    self.config.enable_bergamot_offline = true
+                    self.saveConfig()
+                } else {
+                    LlimeIPC.notifyExternalStateDidChange()
+                }
+                self.setStatus(L10n.shared.t(.statusBergamotDownloadDone))
+            case .failure(let err):
+                self.setStatus("\(L10n.shared.t(.statusBergamotDownloadFailed))\(err.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func deleteBergamotModels() {
+        bergamotStatus = BergamotOfflineTranslator.shared.deleteAllModels()
+        LlimeIPC.notifyExternalStateDidChange()
+        setStatus(L10n.shared.t(.statusBergamotModelsDeleted))
     }
 
     func setStatus(_ msg: String, isError: Bool = false) {
@@ -404,6 +505,11 @@ struct PreferencesRootView: View {
                                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                                     .foregroundColor(isSelected ? .white : .primary)
                                 Spacer()
+                                if section == .general && store.availableUpdate != nil {
+                                    Circle()
+                                        .fill(isSelected ? Color.white : Color.accentColor)
+                                        .frame(width: 7, height: 7)
+                                }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
@@ -425,18 +531,50 @@ struct PreferencesRootView: View {
 
                 Divider()
 
-                Group {
-                    switch selectedSection {
-                    case .general: generalTab.padding(.top, 8)
-                    case .learning: learningTab.padding(.top, 8)
-                    case .shortcuts: shortcutsTab.padding(.top, 8)
-                    case .themes: themesTab.padding(.horizontal, 16).padding(.vertical, 16)
-                    case .plugins: pluginsTab.padding(.horizontal, 16).padding(.vertical, 16)
-                    case .vocab: vocabTab.padding(.horizontal, 16).padding(.vertical, 16)
+                VStack(spacing: 0) {
+                    // Always-visible update banner whenever a newer GitHub Release exists,
+                    // even if the user selected "Don't Ask Again" for popups.
+                    if let update = store.availableUpdate {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundColor(.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(l10n.updateAvailableSummary(latest: update.version, current: UpdateChecker.currentAppVersion))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            Spacer()
+                            Button(l10n.t(.btnViewReleaseNotes)) {
+                                UpdatePromptWindowController.shared.showUpdatePrompt(release: update)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button(l10n.t(.btnDownloadUpdate)) {
+                                UpdateChecker.openDownload(for: update)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.accentColor.opacity(0.10))
+                        Divider()
                     }
+
+                    Group {
+                        switch selectedSection {
+                        case .general: generalTab.padding(.top, 8)
+                        case .learning: learningTab.padding(.top, 8)
+                        case .shortcuts: shortcutsTab.padding(.top, 8)
+                        case .themes: themesTab.padding(.horizontal, 16).padding(.vertical, 16)
+                        case .plugins: pluginsTab.padding(.horizontal, 16).padding(.vertical, 16)
+                        case .vocab: vocabTab.padding(.horizontal, 16).padding(.vertical, 16)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -597,6 +735,104 @@ struct PreferencesRootView: View {
                     Button(l10n.t(.btnSaveFuzzy)) { store.saveConfig() }
                 }
             }
+
+            Section(l10n.t(.secUpdates)) {
+                HStack {
+                    Text(l10n.t(.labelCurrentVersion))
+                    Spacer()
+                    Text("v\(UpdateChecker.currentAppVersion)")
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundColor(.secondary)
+                    if let update = store.availableUpdate {
+                        Text("\(l10n.t(.updateBannerTitle)) v\(update.version)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor)
+                            .cornerRadius(5)
+                    }
+                }
+
+                if let update = store.availableUpdate {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text(update.title)
+                                .font(.subheadline.weight(.semibold))
+                            if !update.publishedAt.isEmpty {
+                                Text(update.publishedAt)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                        }
+
+                        if !update.notes.isEmpty {
+                            ScrollView {
+                                ReleaseNotesMarkdownView(
+                                    markdown: update.notes,
+                                    skipLeadingTitle: update.version
+                                )
+                                .padding(8)
+                            }
+                            .frame(maxHeight: 150)
+                            .background(Color(NSColor.textBackgroundColor).opacity(0.8))
+                            .cornerRadius(6)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button(l10n.t(.btnDownloadUpdate)) {
+                                UpdateChecker.openDownload(for: update)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Button(l10n.t(.btnViewReleaseNotes)) {
+                                UpdateChecker.openReleasePage(for: update)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.accentColor.opacity(0.07))
+                    .cornerRadius(8)
+                }
+
+                Toggle(l10n.t(.toggleAutoCheckUpdates), isOn: $store.config.auto_check_updates)
+                    .onChange(of: store.config.auto_check_updates) { _ in store.saveConfig() }
+
+                Toggle(
+                    l10n.t(.toggleUpdatePopups),
+                    isOn: Binding(
+                        get: { !store.config.update_suppress_popups },
+                        set: { newVal in
+                            store.config.update_suppress_popups = !newVal
+                            store.saveConfig()
+                        }
+                    )
+                )
+
+                Text(l10n.t(.hintUpdateAlwaysInSettings))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                HStack(spacing: 10) {
+                    Button(store.isCheckingUpdate ? l10n.t(.btnCheckingUpdates) : l10n.t(.btnCheckUpdatesNow)) {
+                        store.checkForUpdates(forceNetwork: true)
+                    }
+                    .disabled(store.isCheckingUpdate)
+
+                    if store.isCheckingUpdate {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if !store.updateStatusText.isEmpty {
+                        Text(store.updateStatusText)
+                            .font(.caption)
+                            .foregroundColor(store.updateStatusIsError ? .orange : .secondary)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
     }
@@ -637,6 +873,56 @@ struct PreferencesRootView: View {
                     Text(l10n.t(.modeAi)).tag("ai")
                 }
                 .onChange(of: store.config.translation_mode) { _ in store.saveConfig() }
+            }
+
+            Section(l10n.t(.secBergamotOffline)) {
+                Toggle(l10n.t(.toggleBergamotOffline), isOn: $store.config.enable_bergamot_offline)
+                    .onChange(of: store.config.enable_bergamot_offline) { _ in store.saveConfig() }
+
+                if store.bergamotDownloading {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("\(l10n.t(.bergamotDownloadingPrefix))\(store.bergamotDownloadDetail)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text("\(Int(store.bergamotDownloadProgress * 100))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(.secondary)
+                        }
+                        ProgressView(value: store.bergamotDownloadProgress)
+                    }
+                } else {
+                    HStack {
+                        if store.bergamotStatus.hasAnyModel {
+                            Label(
+                                "\(l10n.t(.bergamotInstalledPrefix))\(store.bergamotStatus.installedPairs.joined(separator: ", ")) (\(store.bergamotStatus.diskSizeMBString))",
+                                systemImage: "checkmark.seal.fill"
+                            )
+                            .foregroundColor(.green)
+                        } else {
+                            Label(l10n.t(.bergamotNotInstalled), systemImage: "arrow.down.circle")
+                                .foregroundColor(.orange)
+                        }
+                        Spacer()
+                        if store.bergamotStatus.hasAnyModel {
+                            Button(l10n.t(.btnDeleteBergamotModels), role: .destructive) {
+                                store.deleteBergamotModels()
+                            }
+                        }
+                    }
+
+                    if !store.bergamotStatus.hasZhEnBidirectional {
+                        Button(l10n.t(.btnDownloadBergamotZhEn)) {
+                            store.downloadBergamotZhEn()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+
+                Text(l10n.t(.bergamotDesc))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section(l10n.t(.secAppleOffline)) {
@@ -868,7 +1154,7 @@ struct PreferencesRootView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(plugin.name).font(.headline)
-                            Text("\(plugin.id) · \(plugin.kind.uppercased()) · \(plugin.requires_network ? l10n.t(.labelNetworkRequired) : l10n.t(.labelOfflineLocal))")
+                            Text("\(plugin.kind == "ai" ? l10n.t(.modeAi) : l10n.t(.modeTraditional)) · \(plugin.requires_network ? l10n.t(.labelNetworkRequired) : l10n.t(.labelOfflineLocal))")
                                 .font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()

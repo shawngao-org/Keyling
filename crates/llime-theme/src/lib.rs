@@ -311,14 +311,14 @@ impl ThemeDefinition {
             0.0,
             64.0,
         )?;
-        if !(1..=20).contains(&self.layout.max_candidates_per_page) {
+        if !(1..=9).contains(&self.layout.max_candidates_per_page) {
             return Err(ThemeError::Validation(
-                "layout.max_candidates_per_page 需在 1..=20 之间".into(),
+                "layout.max_candidates_per_page 需在 1..=9 之间".into(),
             ));
         }
-        if !(1..=12).contains(&self.layout.expanded_grid_columns) {
+        if !(1..=9).contains(&self.layout.expanded_grid_columns) {
             return Err(ThemeError::Validation(
-                "layout.expanded_grid_columns 需在 1..=12 之间".into(),
+                "layout.expanded_grid_columns 需在 1..=9 之间".into(),
             ));
         }
         if !(1..=12).contains(&self.layout.expanded_grid_max_rows) {
@@ -1345,6 +1345,14 @@ mod tests {
         let mut bad_cols = base.clone();
         bad_cols.layout.expanded_grid_columns = 0;
         assert!(bad_cols.validate().is_err());
+
+        let mut too_many_cols = base.clone();
+        too_many_cols.layout.expanded_grid_columns = 10;
+        assert!(too_many_cols.validate().is_err());
+
+        let mut too_many_per_page = base.clone();
+        too_many_per_page.layout.max_candidates_per_page = 10;
+        assert!(too_many_per_page.validate().is_err());
 
         let mut bad_nan = base.clone();
         bad_nan.layout.border_width = f64::NAN;

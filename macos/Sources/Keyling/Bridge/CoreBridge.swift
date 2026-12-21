@@ -54,6 +54,7 @@ struct UiSnapshotDTO: Codable {
     let selected_index: Int
     let page: Int
     let page_size: Int
+    let grid_columns: Int
     let total_pages: Int
     let translation_preview: UiTranslationPreviewDTO?
     let translation_status: String
@@ -161,6 +162,7 @@ struct AppConfigDTO: Codable {
     var enable_ai_polish_grammar: Bool
     var translation_mode: String
     var network_enabled: Bool
+    var enable_bergamot_offline: Bool
     var auto_pair_enabled: Bool
     var chinese_full_width_punctuation: Bool
     var candidate_orientation: String
@@ -178,6 +180,8 @@ struct AppConfigDTO: Codable {
     var dict_cedict_source_url: String
     var clipboard_history_enabled: Bool
     var clipboard_max_items: Int
+    var auto_check_updates: Bool
+    var update_suppress_popups: Bool
 
     init(
         ui_language: String = "system",
@@ -191,6 +195,7 @@ struct AppConfigDTO: Codable {
         enable_ai_polish_grammar: Bool,
         translation_mode: String,
         network_enabled: Bool,
+        enable_bergamot_offline: Bool = false,
         auto_pair_enabled: Bool,
         chinese_full_width_punctuation: Bool,
         candidate_orientation: String,
@@ -207,7 +212,9 @@ struct AppConfigDTO: Codable {
         dict_google_source_url: String,
         dict_cedict_source_url: String,
         clipboard_history_enabled: Bool = true,
-        clipboard_max_items: Int = 50
+        clipboard_max_items: Int = 50,
+        auto_check_updates: Bool = true,
+        update_suppress_popups: Bool = false
     ) {
         self.ui_language = ui_language
         self.input_mode = input_mode
@@ -220,6 +227,7 @@ struct AppConfigDTO: Codable {
         self.enable_ai_polish_grammar = enable_ai_polish_grammar
         self.translation_mode = translation_mode
         self.network_enabled = network_enabled
+        self.enable_bergamot_offline = enable_bergamot_offline
         self.auto_pair_enabled = auto_pair_enabled
         self.chinese_full_width_punctuation = chinese_full_width_punctuation
         self.candidate_orientation = candidate_orientation
@@ -237,6 +245,8 @@ struct AppConfigDTO: Codable {
         self.dict_cedict_source_url = dict_cedict_source_url
         self.clipboard_history_enabled = clipboard_history_enabled
         self.clipboard_max_items = clipboard_max_items
+        self.auto_check_updates = auto_check_updates
+        self.update_suppress_popups = update_suppress_popups
     }
 
     init(from decoder: Decoder) throws {
@@ -252,10 +262,11 @@ struct AppConfigDTO: Codable {
         enable_ai_polish_grammar = try c.decode(Bool.self, forKey: .enable_ai_polish_grammar)
         translation_mode = try c.decode(String.self, forKey: .translation_mode)
         network_enabled = try c.decode(Bool.self, forKey: .network_enabled)
+        enable_bergamot_offline = try c.decodeIfPresent(Bool.self, forKey: .enable_bergamot_offline) ?? false
         auto_pair_enabled = try c.decode(Bool.self, forKey: .auto_pair_enabled)
         chinese_full_width_punctuation = try c.decode(Bool.self, forKey: .chinese_full_width_punctuation)
         candidate_orientation = try c.decode(String.self, forKey: .candidate_orientation)
-        candidates_per_page = try c.decodeIfPresent(Int.self, forKey: .candidates_per_page) ?? 6
+        candidates_per_page = min(9, max(3, try c.decodeIfPresent(Int.self, forKey: .candidates_per_page) ?? 6))
         expandable_candidates_enabled = try c.decode(Bool.self, forKey: .expandable_candidates_enabled)
         active_theme_id = try c.decode(String.self, forKey: .active_theme_id)
         fuzzy_pinyin = try c.decode(FuzzyPinyinConfigDTO.self, forKey: .fuzzy_pinyin)
@@ -269,6 +280,8 @@ struct AppConfigDTO: Codable {
         dict_cedict_source_url = try c.decodeIfPresent(String.self, forKey: .dict_cedict_source_url) ?? ""
         clipboard_history_enabled = try c.decodeIfPresent(Bool.self, forKey: .clipboard_history_enabled) ?? true
         clipboard_max_items = try c.decodeIfPresent(Int.self, forKey: .clipboard_max_items) ?? 50
+        auto_check_updates = try c.decodeIfPresent(Bool.self, forKey: .auto_check_updates) ?? true
+        update_suppress_popups = try c.decodeIfPresent(Bool.self, forKey: .update_suppress_popups) ?? false
     }
 }
 

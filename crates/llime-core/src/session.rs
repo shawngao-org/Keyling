@@ -137,6 +137,7 @@ pub struct UiSnapshot {
     pub selected_index: usize,
     pub page: usize,
     pub page_size: usize,
+    pub grid_columns: usize,
     pub total_pages: usize,
     pub translation_preview: Option<UiTranslationPreview>,
     /// One of: "disabled", "ready", "loading", "not_found", "offline_not_found"
@@ -554,6 +555,9 @@ impl ImeRuntime {
                 .map(|c| c.text == source_text)
                 .unwrap_or(false)
             {
+                // Bump generation counter so any slower in-flight online request does not overwrite
+                // an already-completed local neural translation (Bergamot / Apple Offline).
+                self.translation_gen.fetch_add(1, Ordering::SeqCst);
                 if let Ok(mut guard) = self.async_translation.lock() {
                     *guard = AsyncTranslationState::Ready { result: res };
                 }
@@ -701,12 +705,8 @@ impl ImeRuntime {
                 }
                 "Down" => {
                     if self.expanded {
-                        let cols = self
-                            .themes
-                            .get(&self.config.active_theme_id)
-                            .layout
-                            .expanded_grid_columns as isize;
-                        self.move_selection_clamped(cols.max(1));
+                        let cols = self.row_columns() as isize;
+                        self.move_selection_clamped(cols);
                     } else if self.config.candidate_orientation == CandidateOrientation::Vertical {
                         self.move_selection_clamped(1);
                     } else if self.config.expandable_candidates_enabled
@@ -721,12 +721,7 @@ impl ImeRuntime {
                 }
                 "Up" => {
                     if self.expanded {
-                        let cols = self
-                            .themes
-                            .get(&self.config.active_theme_id)
-                            .layout
-                            .expanded_grid_columns
-                            .max(1);
+                        let cols = self.row_columns();
                         let cur_sel = if self.target_language_focused {
                             self.selected_target_idx
                         } else {
@@ -776,7 +771,7 @@ impl ImeRuntime {
                     if let Some(d) = ch.to_digit(10) {
                         if self.config.input_mode == InputMode::English && !self.target_language_focused {
                             let abs_idx = if (1..=9).contains(&d) {
-                                Some(self.page * self.page_size() + (d - 1) as usize)
+                                self.resolve_digit_abs_index((d - 1) as usize)
                             } else {
                                 None
                             };
@@ -1399,8 +1394,29 @@ impl ImeRuntime {
         self.response(true, committed, 0, 0)
     }
 
+    fn resolve_digit_abs_index(&self, zero_based_digit: usize) -> Option<usize> {
+        let row_cols = self.row_columns();
+        if zero_based_digit >= row_cols {
+            return None;
+        }
+        let page_start = self.page * self.page_size();
+        if self.expanded {
+            let cur_abs = if self.target_language_focused {
+                self.selected_target_idx
+            } else {
+                self.selected_source_idx
+            };
+            let active_row = cur_abs.saturating_sub(page_start) / row_cols;
+            Some(page_start + active_row * row_cols + zero_based_digit)
+        } else {
+            Some(page_start + zero_based_digit)
+        }
+    }
+
     fn commit_by_page_index(&mut self, idx_on_page: usize) -> KeyResponse {
-        let abs_idx = self.page * self.page_size() + idx_on_page;
+        let Some(abs_idx) = self.resolve_digit_abs_index(idx_on_page) else {
+            return self.response(true, None, 0, 0);
+        };
         if self.target_language_focused {
             let count = self
                 .current_translation_preview()
@@ -1565,12 +1581,20 @@ impl ImeRuntime {
         self.commit_selected()
     }
 
+    /// Candidates per row — strictly capped to `3..=9` so every item on the active row
+    /// maps cleanly to a single digit key (`1`–`9`), matching Apple macOS Pinyin.
+    fn row_columns(&self) -> usize {
+        self.config.candidates_per_page.clamp(3, 9)
+    }
+
     fn page_size(&self) -> usize {
-        let theme = self.themes.get(&self.config.active_theme_id);
+        let row_cols = self.row_columns();
         if self.expanded {
-            (theme.layout.expanded_grid_columns * theme.layout.expanded_grid_max_rows).max(12)
+            let theme = self.themes.get(&self.config.active_theme_id);
+            let rows = theme.layout.expanded_grid_max_rows.clamp(2, 6);
+            row_cols * rows
         } else {
-            self.config.candidates_per_page.clamp(3, 9)
+            row_cols
         }
     }
 
@@ -1592,12 +1616,15 @@ impl ImeRuntime {
             .map(|p| self.vocab_keys.contains(&(p.source_word.clone(), active_target.clone())))
             .unwrap_or(false);
 
+        let row_cols = self.row_columns();
         let page_size = self.page_size();
         let (all_count, selected_abs, ui_cands) = if self.target_language_focused {
             if let Some(ref p) = preview {
                 let total = p.all_translations.len();
                 let start = self.page * page_size;
                 let end = (start + page_size).min(total);
+                let sel_rel = self.selected_target_idx.saturating_sub(start);
+                let active_row = sel_rel / row_cols;
                 let list = p.all_translations[start..end]
                     .iter()
                     .enumerate()
@@ -1618,8 +1645,17 @@ impl ImeRuntime {
                         } else {
                             p.pos.clone()
                         };
+                        let display_index = if self.expanded {
+                            if i / row_cols == active_row {
+                                (i % row_cols) + 1
+                            } else {
+                                0
+                            }
+                        } else {
+                            i + 1
+                        };
                         UiCandidate {
-                            index: i + 1,
+                            index: display_index,
                             text: tr.clone(),
                             annotation,
                             is_target_language: true,
@@ -1627,7 +1663,7 @@ impl ImeRuntime {
                         }
                     })
                     .collect();
-                (total, self.selected_target_idx.saturating_sub(start), list)
+                (total, sel_rel, list)
             } else {
                 (0, 0, Vec::new())
             }
@@ -1635,6 +1671,8 @@ impl ImeRuntime {
             let total = self.source_candidates.len();
             let start = self.page * page_size;
             let end = (start + page_size).min(total);
+            let sel_rel = self.selected_source_idx.saturating_sub(start);
+            let active_row = sel_rel / row_cols;
             let list = self.source_candidates[start..end]
                 .iter()
                 .enumerate()
@@ -1647,8 +1685,17 @@ impl ImeRuntime {
                         CandidateKind::QuickInput(badge) => badge.as_str().to_string(),
                         _ => String::new(),
                     };
+                    let display_index = if self.expanded {
+                        if i / row_cols == active_row {
+                            (i % row_cols) + 1
+                        } else {
+                            0
+                        }
+                    } else {
+                        i + 1
+                    };
                     UiCandidate {
-                        index: i + 1,
+                        index: display_index,
                         text: c.text.clone(),
                         annotation,
                         is_target_language: false,
@@ -1656,7 +1703,7 @@ impl ImeRuntime {
                     }
                 })
                 .collect();
-            (total, self.selected_source_idx.saturating_sub(start), list)
+            (total, sel_rel, list)
         };
 
         let total_pages = all_count.max(1).div_ceil(page_size);
@@ -1693,6 +1740,7 @@ impl ImeRuntime {
             selected_index: selected_abs,
             page: self.page,
             page_size,
+            grid_columns: row_cols,
             total_pages,
             translation_preview: preview,
             translation_status,
@@ -1727,7 +1775,8 @@ impl ImeRuntime {
 
     // --- Settings / Preferences Management APIs ---
 
-    pub fn update_config(&mut self, new_cfg: AppConfig) {
+    pub fn update_config(&mut self, mut new_cfg: AppConfig) {
+        new_cfg.candidates_per_page = new_cfg.candidates_per_page.clamp(3, 9);
         self.translator.set_network_enabled(new_cfg.network_enabled);
         let disabling_en_cands = new_cfg.input_mode == InputMode::English
             && !new_cfg.enable_english_candidates
@@ -2726,9 +2775,39 @@ mod tests {
         // Press Down Arrow in horizontal mode -> immediately expands candidate grid
         let r_down = rt.handle_key(&key_special("Down", false, false));
         assert!(r_down.snapshot.expanded);
+        assert_eq!(r_down.snapshot.grid_columns, 4);
         assert!(r_down.snapshot.candidates.len() > 4);
 
-        // Press Up Arrow while on row 0 -> collapses back to compact bar
+        // Apple-style expanded grid: ONLY active Row 0 has indices 1..=4; Row 1+ have index 0!
+        let row0_indices: Vec<usize> = r_down.snapshot.candidates[..4]
+            .iter()
+            .map(|c| c.index)
+            .collect();
+        assert_eq!(row0_indices, vec![1, 2, 3, 4]);
+        assert!(r_down.snapshot.candidates[4..].iter().all(|c| c.index == 0));
+
+        // Pressing digit `9` when row_columns == 4 must NOT commit an out-of-row candidate
+        let r_oob = rt.handle_key(&key_char("9"));
+        assert!(r_oob.commit_text.is_none());
+        assert!(r_oob.snapshot.expanded);
+
+        // Press Down Arrow again while expanded -> moves focus to Row 1 and shifts 1..=4 onto Row 1!
+        let r_row1 = rt.handle_key(&key_special("Down", false, false));
+        assert!(r_row1.snapshot.expanded);
+        assert_eq!(r_row1.snapshot.selected_index, 4);
+        assert!(r_row1.snapshot.candidates[..4].iter().all(|c| c.index == 0));
+        let row1_end = r_row1.snapshot.candidates.len().min(8);
+        let row1_indices: Vec<usize> = r_row1.snapshot.candidates[4..row1_end]
+            .iter()
+            .map(|c| c.index)
+            .collect();
+        assert_eq!(row1_indices, (1..=(row1_end - 4)).collect::<Vec<_>>());
+        let expected_row1_col2 = r_row1.snapshot.candidates[5].text.clone();
+
+        // Press Up Arrow from Row 1 -> returns to Row 0 (still expanded), then Up again -> collapses
+        let r_back_row0 = rt.handle_key(&key_special("Up", false, false));
+        assert!(r_back_row0.snapshot.expanded);
+        assert_eq!(r_back_row0.snapshot.selected_index, 0);
         let r_up = rt.handle_key(&key_special("Up", false, false));
         assert!(!r_up.snapshot.expanded);
         assert_eq!(r_up.snapshot.candidates.len(), 4);
@@ -2739,12 +2818,21 @@ mod tests {
         let r_bt_off = rt.handle_key(&key_char("`"));
         assert!(!r_bt_off.snapshot.expanded);
 
-        // Reconfigure candidates_per_page to 9 and verify snapshot respects it
-        let mut cfg9 = rt.config.clone();
-        cfg9.candidates_per_page = 9;
-        rt.update_config(cfg9);
+        // Expand, move to Row 1, and press digit `2` -> commits Row 1 Col 2!
+        rt.handle_key(&key_special("Down", false, false));
+        rt.handle_key(&key_special("Down", false, false));
+        let r_pick_row1 = rt.handle_key(&key_char("2"));
+        assert_eq!(r_pick_row1.commit_text.as_deref(), Some(expected_row1_col2.as_str()));
+
+        // Reconfigure candidates_per_page > 9 -> strictly clamped to 9
+        rt.handle_key(&key_char("s"));
+        let mut cfg15 = rt.config.clone();
+        cfg15.candidates_per_page = 15;
+        rt.update_config(cfg15);
         let s9 = rt.snapshot();
         assert_eq!(s9.page_size, 9);
+        assert_eq!(s9.grid_columns, 9);
         assert_eq!(s9.candidates.len(), 9.min(s9.all_candidate_count));
+        assert!(s9.candidates.iter().all(|c| c.index <= 9));
     }
 }

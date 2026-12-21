@@ -6,12 +6,32 @@ import os.log
 /// and the standalone Preferences helper app (`KeylingPreferences.app`).
 enum LlimeIPC {
     static let stateDidChangeName = Notification.Name("com.keyling.ipc.stateDidChange")
+    static let showUpdatePromptName = Notification.Name("com.keyling.ipc.showUpdatePrompt")
+    static let showPreferencesName = Notification.Name("com.keyling.ipc.showPreferences")
     private static let processToken = "\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)"
     private static let ipcLog = OSLog(subsystem: "com.keyling.inputmethod", category: "IPC")
 
     static func notifyExternalStateDidChange() {
         DistributedNotificationCenter.default().postNotificationName(
             stateDidChangeName,
+            object: processToken,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func notifyShowUpdatePrompt() {
+        DistributedNotificationCenter.default().postNotificationName(
+            showUpdatePromptName,
+            object: processToken,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func notifyShowPreferences() {
+        DistributedNotificationCenter.default().postNotificationName(
+            showPreferencesName,
             object: processToken,
             userInfo: nil,
             deliverImmediately: true
@@ -32,6 +52,28 @@ enum LlimeIPC {
             handler()
         }
     }
+
+    @discardableResult
+    static func observeShowUpdatePrompt(_ handler: @escaping () -> Void) -> NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(
+            forName: showUpdatePromptName,
+            object: nil,
+            queue: .main
+        ) { _ in
+            handler()
+        }
+    }
+
+    @discardableResult
+    static func observeShowPreferences(_ handler: @escaping () -> Void) -> NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(
+            forName: showPreferencesName,
+            object: nil,
+            queue: .main
+        ) { _ in
+            handler()
+        }
+    }
 }
 
 /// Pure background IMK server delegate.
@@ -45,18 +87,22 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.disableAutomaticTermination("Keyling IMK Server Active")
         ProcessInfo.processInfo.disableSuddenTermination()
 
-        // Warm up Rust engine & storage overlay on launch, then start Win+V clipboard monitor
+        // Warm up Rust engine & storage overlay on launch, then start Win+V clipboard monitor & update checker
         _ = LlimeBridge.shared
         ClipboardHistoryMonitor.shared.start()
+        UpdateChecker.shared.startBackgroundAutoCheck()
 
         // Live-reload config, themes, plugins, and user DB whenever the standalone Preferences app saves
         ipcObserver = LlimeIPC.observeExternalStateDidChange {
             LlimeBridge.shared.reloadFromDisk()
             ThemeImageCache.shared.clear()
-            if let cfg = LlimeBridge.shared.getConfig(),
-               cfg.input_mode == "english",
-               !cfg.enable_english_candidates {
-                CandidateWindowManager.shared.hide()
+            if let cfg = LlimeBridge.shared.getConfig() {
+                if !cfg.enable_bergamot_offline || !BergamotOfflineTranslator.shared.inspectStatus().hasAnyModel {
+                    BergamotOfflineTranslator.shared.unloadEngine()
+                }
+                if cfg.input_mode == "english" && !cfg.enable_english_candidates {
+                    CandidateWindowManager.shared.hide()
+                }
             }
         }
     }
@@ -68,6 +114,8 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
 /// away from `Keyling`.
 final class PreferencesAppDelegate: NSObject, NSApplicationDelegate {
     private var ipcObserver: NSObjectProtocol?
+    private var updatePromptObserver: NSObjectProtocol?
+    private var showPrefsObserver: NSObjectProtocol?
     private var localeObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -81,7 +129,23 @@ final class PreferencesAppDelegate: NSObject, NSApplicationDelegate {
         L10n.shared.apply(setting: cfg?.ui_language)
         setupStandardMenus()
 
-        PreferencesWindowController.shared.showStandaloneWindow()
+        if CommandLine.arguments.contains("--update-prompt") {
+            if let cached = UpdateChecker.shared.cachedAvailableUpdate() {
+                UpdatePromptWindowController.shared.showUpdatePrompt(release: cached)
+            } else {
+                PreferencesWindowController.shared.showStandaloneWindow()
+            }
+        } else {
+            PreferencesWindowController.shared.showStandaloneWindow()
+        }
+
+        updatePromptObserver = LlimeIPC.observeShowUpdatePrompt {
+            UpdatePromptWindowController.shared.showUpdatePrompt()
+        }
+
+        showPrefsObserver = LlimeIPC.observeShowPreferences {
+            PreferencesWindowController.shared.showStandaloneWindow()
+        }
 
         // Rebuild window title & menu bar whenever the user switches UI language inside Preferences
         localeObserver = NotificationCenter.default.addObserver(
@@ -154,7 +218,7 @@ final class PreferencesAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 let isPreferencesMode: Bool = {
-    if CommandLine.arguments.contains("--preferences") {
+    if CommandLine.arguments.contains("--preferences") || CommandLine.arguments.contains("--update-prompt") {
         return true
     }
     if Bundle.main.bundleIdentifier == "com.keyling.preferences" {

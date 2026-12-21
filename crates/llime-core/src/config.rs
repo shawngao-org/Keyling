@@ -109,6 +109,9 @@ pub struct AppConfig {
     pub translation_mode: TranslationMode,
     /// Network connectivity switch (default ON; turning OFF enforces pure local offline mode).
     pub network_enabled: bool,
+    /// Enable Mozilla Bergamot on-device WASM neural translation (works offline on macOS 13-26, default OFF until enabled).
+    #[serde(default)]
+    pub enable_bergamot_offline: bool,
     /// Auto-pair brackets/quotes across all languages (default ON).
     pub auto_pair_enabled: bool,
     /// Map ASCII punctuation to Chinese full-width punctuation in Chinese mode (default ON).
@@ -153,6 +156,12 @@ pub struct AppConfig {
     /// Maximum number of unpinned clipboard entries to retain (default 50).
     #[serde(default = "default_clipboard_max_items")]
     pub clipboard_max_items: usize,
+    /// Automatically check GitHub Releases for new Keyling versions (default ON).
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Suppress automatic update popup prompts ("不再提示"); Preferences always shows available updates.
+    #[serde(default)]
+    pub update_suppress_popups: bool,
 }
 
 impl Default for AppConfig {
@@ -169,6 +178,7 @@ impl Default for AppConfig {
             enable_ai_polish_grammar: false,
             translation_mode: TranslationMode::Traditional,
             network_enabled: true,
+            enable_bergamot_offline: false,
             auto_pair_enabled: true,
             chinese_full_width_punctuation: true,
             candidate_orientation: CandidateOrientation::Horizontal,
@@ -186,6 +196,8 @@ impl Default for AppConfig {
             dict_cedict_source_url: DEFAULT_CEDICT_URL.to_string(),
             clipboard_history_enabled: true,
             clipboard_max_items: default_clipboard_max_items(),
+            auto_check_updates: true,
+            update_suppress_popups: false,
         }
     }
 }
@@ -210,7 +222,8 @@ impl AppConfig {
 
     pub fn load_or_default(path: &Path) -> Self {
         if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&text) {
+            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
+                cfg.candidates_per_page = cfg.candidates_per_page.clamp(3, 9);
                 return cfg;
             }
         }
@@ -244,8 +257,20 @@ mod tests {
 
         let mut en_cfg = cfg.clone();
         en_cfg.ui_language = "en".to_string();
+        en_cfg.enable_bergamot_offline = true;
         let json = serde_json::to_string(&en_cfg).unwrap();
         let roundtrip: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip.ui_language, "en");
+        assert!(roundtrip.enable_bergamot_offline);
+
+        // Legacy JSON without `enable_bergamot_offline` or update fields defaults safely
+        let mut val2 = serde_json::to_value(&en_cfg).unwrap();
+        val2.as_object_mut().unwrap().remove("enable_bergamot_offline");
+        val2.as_object_mut().unwrap().remove("auto_check_updates");
+        val2.as_object_mut().unwrap().remove("update_suppress_popups");
+        let parsed2: AppConfig = serde_json::from_value(val2).unwrap();
+        assert!(!parsed2.enable_bergamot_offline);
+        assert!(parsed2.auto_check_updates);
+        assert!(!parsed2.update_suppress_popups);
     }
 }

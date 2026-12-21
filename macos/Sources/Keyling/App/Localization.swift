@@ -133,6 +133,19 @@ enum L10nKey {
     case btnRefreshStatus
     case btnDownloadApplePack
 
+    // Learning Tab — Bergamot Local Offline NMT
+    case secBergamotOffline
+    case toggleBergamotOffline
+    case bergamotInstalledPrefix
+    case bergamotNotInstalled
+    case bergamotDownloadingPrefix
+    case btnDownloadBergamotZhEn
+    case btnDeleteBergamotModels
+    case bergamotDesc
+    case statusBergamotDownloadDone
+    case statusBergamotDownloadFailed
+    case statusBergamotModelsDeleted
+
     // Learning Tab — Features
     case secLearningFeatures
     case toggleBilingualInput
@@ -274,6 +287,25 @@ enum L10nKey {
     case clipboardEmptyTitle
     case clipboardEmptyDesc
     case clipboardFooterHint
+
+    // Software Updates (GitHub Releases)
+    case secUpdates
+    case labelCurrentVersion
+    case toggleAutoCheckUpdates
+    case toggleUpdatePopups
+    case hintUpdateAlwaysInSettings
+    case btnCheckUpdatesNow
+    case btnCheckingUpdates
+    case btnDownloadUpdate
+    case btnViewReleaseNotes
+    case btnRemindLater
+    case btnDontShowAgain
+    case updateUpToDate
+    case updateOfflineHint
+    case updatePromptWindowTitle
+    case updatePromptHeading
+    case updateNoNotes
+    case updateBannerTitle
 }
 
 final class L10n: ObservableObject {
@@ -313,6 +345,30 @@ final class L10n: ObservableObject {
         case .zhHans: return "已应用主题「\(name)」"
         case .en: return "Applied theme \"\(name)\""
         case .ja: return "テーマ「\(name)」を適用しました"
+        }
+    }
+
+    func updateAvailableSummary(latest: String, current: String) -> String {
+        switch locale {
+        case .zhHans: return "发现新版本 v\(latest)（当前 v\(current)）"
+        case .en: return "Update available: v\(latest) (current v\(current))"
+        case .ja: return "新バージョン v\(latest) が利用可能（現在 v\(current)）"
+        }
+    }
+
+    func menuUpdateAvailable(_ version: String) -> String {
+        switch locale {
+        case .zhHans: return "发现新版本 v\(version)..."
+        case .en: return "Update Available: v\(version)..."
+        case .ja: return "新バージョン v\(version)..."
+        }
+    }
+
+    func updateCheckFailed(_ reason: String) -> String {
+        switch locale {
+        case .zhHans: return "检查更新失败：\(reason)"
+        case .en: return "Update check failed: \(reason)"
+        case .ja: return "アップデート確認に失敗：\(reason)"
         }
     }
 
@@ -576,6 +632,18 @@ final class L10n: ObservableObject {
         case .btnRefreshStatus: return "刷新状态"
         case .btnDownloadApplePack: return "下载中↔英离线翻译包"
 
+        case .secBergamotOffline: return "Bergamot 本地离线神经翻译（全版本 macOS 通用）"
+        case .toggleBergamotOffline: return "启用 Bergamot 本地离线翻译"
+        case .bergamotInstalledPrefix: return "已下载离线模型："
+        case .bergamotNotInstalled: return "尚未下载本地模型（开启后需先下载）"
+        case .bergamotDownloadingPrefix: return "正在下载模型："
+        case .btnDownloadBergamotZhEn: return "下载中↔英离线模型（约 50 MB）"
+        case .btnDeleteBergamotModels: return "删除本地模型"
+        case .bergamotDesc: return "基于 Mozilla Firefox 同款 Bergamot WASM 引擎，纯本地推理整句翻译，无需 API Key，macOS 13–26（Apple 芯片 / Intel）断网也能用。"
+        case .statusBergamotDownloadDone: return "Bergamot 中↔英离线模型下载完成"
+        case .statusBergamotDownloadFailed: return "Bergamot 模型下载失败："
+        case .statusBergamotModelsDeleted: return "已删除本地 Bergamot 模型并释放内存"
+
         case .secLearningFeatures: return "学习辅助"
         case .toggleBilingualInput: return "双语输入与目标语候选"
         case .toggleAuxLearningCard: return "常驻辅助学习信息卡片"
@@ -708,6 +776,24 @@ final class L10n: ObservableObject {
         case .clipboardEmptyTitle: return "暂无剪贴板记录"
         case .clipboardEmptyDesc: return "复制文本或截图后将自动保存在这里"
         case .clipboardFooterHint: return "↑↓ 选择 · Enter/1-9 粘贴 · P 固定 · ⌫ 删除 · Esc 关闭"
+
+        case .secUpdates: return "软件更新"
+        case .labelCurrentVersion: return "当前版本"
+        case .toggleAutoCheckUpdates: return "自动检查 GitHub Release 新版本"
+        case .toggleUpdatePopups: return "发现新版本时弹窗提醒"
+        case .hintUpdateAlwaysInSettings: return "选择「不再提示」后将不再弹出更新提醒，但新版本信息会一直在偏好设置中显示。"
+        case .btnCheckUpdatesNow: return "立即检查更新"
+        case .btnCheckingUpdates: return "正在检查..."
+        case .btnDownloadUpdate: return "下载安装包"
+        case .btnViewReleaseNotes: return "查看 GitHub Release"
+        case .btnRemindLater: return "稍后提醒"
+        case .btnDontShowAgain: return "不再提示"
+        case .updateUpToDate: return "已是最新版本"
+        case .updateOfflineHint: return "当前为离线模式，开启联网后可检查更新"
+        case .updatePromptWindowTitle: return "Keyling 软件更新"
+        case .updatePromptHeading: return "发现 Keyling 新版本"
+        case .updateNoNotes: return "暂无详细更新说明，可前往 GitHub Release 页面查看。"
+        case .updateBannerTitle: return "发现新版本"
         }
     }
 
@@ -807,6 +893,18 @@ final class L10n: ObservableObject {
         case .applePackUnsupported: return "Not supported on this macOS version"
         case .btnRefreshStatus: return "Refresh"
         case .btnDownloadApplePack: return "Download ZH ↔ EN Offline Pack"
+
+        case .secBergamotOffline: return "Bergamot Local Offline NMT (macOS 13+)"
+        case .toggleBergamotOffline: return "Enable Bergamot Local Offline Translation"
+        case .bergamotInstalledPrefix: return "Installed models: "
+        case .bergamotNotInstalled: return "No local models downloaded yet"
+        case .bergamotDownloadingPrefix: return "Downloading: "
+        case .btnDownloadBergamotZhEn: return "Download ZH ↔ EN Models (~50 MB)"
+        case .btnDeleteBergamotModels: return "Delete Local Models"
+        case .bergamotDesc: return "Powered by Mozilla's open-source Bergamot WASM engine (same as Firefox Translations). Translates full sentences 100% locally with zero API keys on macOS 13–26 (Apple Silicon & Intel)."
+        case .statusBergamotDownloadDone: return "Bergamot ZH ↔ EN models downloaded"
+        case .statusBergamotDownloadFailed: return "Bergamot download failed: "
+        case .statusBergamotModelsDeleted: return "Deleted local Bergamot models"
 
         case .secLearningFeatures: return "Learning Features"
         case .toggleBilingualInput: return "Bilingual Candidates"
@@ -940,6 +1038,24 @@ final class L10n: ObservableObject {
         case .clipboardEmptyTitle: return "Clipboard history is empty"
         case .clipboardEmptyDesc: return "Copied text and screenshots will appear here automatically"
         case .clipboardFooterHint: return "↑↓ Move · Enter/1-9 Paste · P Pin · ⌫ Delete · Esc Close"
+
+        case .secUpdates: return "Software Updates"
+        case .labelCurrentVersion: return "Current Version"
+        case .toggleAutoCheckUpdates: return "Automatically check GitHub Releases for updates"
+        case .toggleUpdatePopups: return "Show popup alert when a new version is available"
+        case .hintUpdateAlwaysInSettings: return "Even if you choose \"Don't Ask Again\", available updates always remain visible here in Preferences."
+        case .btnCheckUpdatesNow: return "Check for Updates Now"
+        case .btnCheckingUpdates: return "Checking..."
+        case .btnDownloadUpdate: return "Download Installer"
+        case .btnViewReleaseNotes: return "View on GitHub"
+        case .btnRemindLater: return "Remind Me Later"
+        case .btnDontShowAgain: return "Don't Ask Again"
+        case .updateUpToDate: return "You're up to date"
+        case .updateOfflineHint: return "Offline mode is active; enable network to check for updates"
+        case .updatePromptWindowTitle: return "Keyling Software Update"
+        case .updatePromptHeading: return "A New Version of Keyling Is Available"
+        case .updateNoNotes: return "No release notes provided. Open GitHub Releases for details."
+        case .updateBannerTitle: return "Update Available"
         }
     }
 
@@ -1039,6 +1155,18 @@ final class L10n: ObservableObject {
         case .applePackUnsupported: return "この macOS では利用できません"
         case .btnRefreshStatus: return "再確認"
         case .btnDownloadApplePack: return "中↔英オフラインパックを取得"
+
+        case .secBergamotOffline: return "Bergamot ローカルオフライン翻訳（macOS 13+ 対応）"
+        case .toggleBergamotOffline: return "Bergamot ローカルオフライン翻訳を有効にする"
+        case .bergamotInstalledPrefix: return "導入済みモデル: "
+        case .bergamotNotInstalled: return "ローカルモデル未ダウンロード"
+        case .bergamotDownloadingPrefix: return "ダウンロード中: "
+        case .btnDownloadBergamotZhEn: return "中↔英オフラインモデルを取得（約 50 MB）"
+        case .btnDeleteBergamotModels: return "ローカルモデルを削除"
+        case .bergamotDesc: return "Mozilla Firefox と同じ Bergamot WASM エンジンで全文を完全ローカル翻訳します。API キー不要で macOS 13–26（Apple Silicon / Intel）で動作します。"
+        case .statusBergamotDownloadDone: return "Bergamot 中↔英モデルのダウンロードが完了しました"
+        case .statusBergamotDownloadFailed: return "Bergamot ダウンロード失敗: "
+        case .statusBergamotModelsDeleted: return "Bergamot ローカルモデルを削除しました"
 
         case .secLearningFeatures: return "学習機能"
         case .toggleBilingualInput: return "バイリンガル候補表示"
@@ -1172,6 +1300,24 @@ final class L10n: ObservableObject {
         case .clipboardEmptyTitle: return "履歴はまだありません"
         case .clipboardEmptyDesc: return "テキストや画像をコピーするとここに表示されます"
         case .clipboardFooterHint: return "↑↓ 選択 · Enter/1-9 貼付 · P ピン留め · ⌫ 削除 · Esc 閉じる"
+
+        case .secUpdates: return "ソフトウェアアップデート"
+        case .labelCurrentVersion: return "現在のバージョン"
+        case .toggleAutoCheckUpdates: return "GitHub Release の新バージョンを自動確認"
+        case .toggleUpdatePopups: return "新バージョン検出時にポップアップ通知"
+        case .hintUpdateAlwaysInSettings: return "「今後表示しない」を選んでも、新バージョン情報は常に環境設定に表示されます。"
+        case .btnCheckUpdatesNow: return "今すぐ確認"
+        case .btnCheckingUpdates: return "確認中..."
+        case .btnDownloadUpdate: return "インストーラーをダウンロード"
+        case .btnViewReleaseNotes: return "GitHub で見る"
+        case .btnRemindLater: return "後で通知"
+        case .btnDontShowAgain: return "今後表示しない"
+        case .updateUpToDate: return "最新バージョンです"
+        case .updateOfflineHint: return "オフラインモード中です。ネットワークを有効にして確認してください"
+        case .updatePromptWindowTitle: return "Keyling ソフトウェアアップデート"
+        case .updatePromptHeading: return "Keyling の新バージョンがあります"
+        case .updateNoNotes: return "リリースノートはありません。GitHub Release ページでご確認ください。"
+        case .updateBannerTitle: return "新しいバージョン"
         }
     }
 }
