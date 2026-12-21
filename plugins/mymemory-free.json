@@ -1,0 +1,20 @@
+{
+  "id": "mymemory-free",
+  "name": "MyMemory Translate",
+  "version": "1.0.0",
+  "kind": "traditional",
+  "enabled": true,
+  "priority": 90,
+  "requires_network": true,
+  "is_local_loopback": false,
+  "runtime": {
+    "type": "http",
+    "method": "GET",
+    "url": "https://api.mymemory.translated.net/get?q={{text_urlencoded}}&langpair={{source_lang}}|{{target_lang}}",
+    "headers": {
+      "User-Agent": "Keyling/0.3"
+    },
+    "timeout_ms": 2500,
+    "response_path": "responseData.translatedText"
+  }
+}

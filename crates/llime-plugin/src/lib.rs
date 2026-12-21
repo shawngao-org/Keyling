@@ -7,6 +7,8 @@ use thiserror::Error;
 
 pub const BUILTIN_GOOGLE_PLUGIN_JSON: &str =
     include_str!("../../../plugins/google-translate.json");
+pub const BUILTIN_MYMEMORY_PLUGIN_JSON: &str =
+    include_str!("../../../plugins/mymemory-free.json");
 pub const BUILTIN_OPENAI_PLUGIN_JSON: &str = include_str!("../../../plugins/openai-ai.json");
 pub const BUILTIN_OLLAMA_PLUGIN_JSON: &str = include_str!("../../../plugins/ollama-local.json");
 pub const BUILTIN_SAMPLE_JS_PLUGIN: &str = include_str!("../../../plugins/sample-custom.js");
@@ -189,6 +191,7 @@ impl PluginManager {
         self.settings.clear();
         for raw in [
             BUILTIN_GOOGLE_PLUGIN_JSON,
+            BUILTIN_MYMEMORY_PLUGIN_JSON,
             BUILTIN_OPENAI_PLUGIN_JSON,
             BUILTIN_OLLAMA_PLUGIN_JSON,
         ] {
@@ -214,6 +217,7 @@ impl PluginManager {
         };
         for raw in [
             BUILTIN_GOOGLE_PLUGIN_JSON,
+            BUILTIN_MYMEMORY_PLUGIN_JSON,
             BUILTIN_OPENAI_PLUGIN_JSON,
             BUILTIN_OLLAMA_PLUGIN_JSON,
         ] {
@@ -414,7 +418,35 @@ impl PluginManager {
             req = req.body(body);
         }
 
-        let resp = req.send().await?;
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(_) => {
+                // macOS system proxy (Clash/Surge/V2Ray) may have been toggled after Keyling launched;
+                // build a fresh reqwest Client once to re-read live macOS SystemConfiguration proxy settings!
+                let fresh_client = reqwest::Client::builder()
+                    .timeout(Duration::from_millis(timeout_ms))
+                    .build()?;
+                let mut retry_req = fresh_client
+                    .request(
+                        match method.to_ascii_uppercase().as_str() {
+                            "POST" => reqwest::Method::POST,
+                            "PUT" => reqwest::Method::PUT,
+                            _ => reqwest::Method::GET,
+                        },
+                        &url,
+                    )
+                    .timeout(Duration::from_millis(timeout_ms));
+                for (k, v) in headers {
+                    let rendered = render_template(v, text, source_lang, target_lang, cfg);
+                    retry_req = retry_req.header(k, rendered);
+                }
+                if let Some(bt) = body_tpl {
+                    let body = render_template(bt, text, source_lang, target_lang, cfg);
+                    retry_req = retry_req.body(body);
+                }
+                retry_req.send().await?
+            }
+        };
         if !resp.status().is_success() {
             return Err(PluginError::Parse(format!("HTTP {}", resp.status())));
         }
@@ -617,6 +649,13 @@ fn step_json<'a>(cur: &'a serde_json::Value, seg: &str) -> Result<&'a serde_json
 pub fn parse_translation_payload(raw: &str) -> Result<PluginTranslationOutput, PluginError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
+        return Err(PluginError::EmptyResult);
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.starts_with("MYMEMORY WARNING")
+        || upper.contains("INVALID LANGUAGE PAIR")
+        || upper.starts_with("QUERY LENGTH LIMIT EXCEEDED")
+    {
         return Err(PluginError::EmptyResult);
     }
     // Check if the payload itself is structured JSON (e.g., from AI or JS plugin)

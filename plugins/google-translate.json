@@ -1,6 +1,6 @@
 {
   "id": "google-translate",
-  "name": "Google Translate (Declarative HTTP)",
+  "name": "Google Translate",
   "version": "1.0.0",
   "kind": "traditional",
   "enabled": true,
@@ -12,9 +12,9 @@
     "method": "GET",
     "url": "https://translate.googleapis.com/translate_a/single?client=gtx&sl={{source_lang}}&tl={{target_lang}}&dt=t&q={{text_urlencoded}}",
     "headers": {
-      "User-Agent": "Keyling/0.1"
+      "User-Agent": "Keyling/0.3"
     },
-    "timeout_ms": 2500,
+    "timeout_ms": 1800,
     "response_path": "0.*.0"
   }
 }

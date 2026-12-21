@@ -107,7 +107,7 @@ sudo rm -rf "/Library/Input Methods/Keyling.app"
 
 - **中英双侧独立目标语言**：在「语言学习」中可分别为中文输入和英文输入指定目标翻译语言（支持英语、简/繁体中文、日语、韩语、法语、德语、西班牙语、俄语或关闭）。
 - **离线优先**：
-  - 传统模式（默认）：按 `内存缓存 → 本地双语词典 / 离线 JS 插件 → Apple 端侧离线神经翻译（macOS 15+） → 在线翻译插件` 的顺序获取结果。
+  - 传统模式（默认）：按 `内存缓存 → 本地双语词典 / 离线 JS 插件 → Bergamot 本地离线神经翻译（可选开关，macOS 13–26 通用） / Apple 端侧离线神经翻译（macOS 26+） → 在线免费翻译插件` 的顺序获取结果。
   - AI 模式：接入 OpenAI 兼容 API、Gemini 或本机 Ollama，可选开启表达润色与语法提示。
   - 联网总开关：在顶部菜单或偏好设置中关闭后，核心层会拦截全部外部 HTTP 请求，纯本地运行。
 - **生词本**：按 `Shift+Tab` 手动收藏或移除，也支持在设置中开启自动记录，支持导出 Anki TSV 和 CSV。
@@ -123,6 +123,7 @@ sudo rm -rf "/Library/Input Methods/Keyling.app"
 ├── plugin_settings.json  # 插件开关与密钥（权限 0600）
 ├── keyling_user.db       # SQLite (WAL) 用户词频、自造词、二元词组、生词本
 ├── dicts/                # 定时同步的 Google 65k / CC-CEDICT 词库
+├── bergamot/             # 可选下载的 Mozilla Bergamot 本地离线神经翻译模型
 ├── themes/               # 用户导入或新建的主题目录
 └── plugins/              # 用户自定义翻译插件（.json / .js）
 ```

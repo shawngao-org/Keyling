@@ -107,7 +107,7 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 
 - **Independent target languages**: Configure separate translation targets for Chinese input and English input (English, Simplified/Traditional Chinese, Japanese, Korean, French, German, Spanish, Russian, or Off).
 - **Offline-first pipeline**:
-  - Traditional mode (default): `in-memory LRU cache → local bilingual dictionary / offline JS plugins → Apple on-device neural translation (macOS 15+) → online HTTP plugins`.
+  - Traditional mode (default): `in-memory LRU cache → local bilingual dictionary / offline JS plugins → optional Mozilla Bergamot local offline NMT (macOS 13–26) / Apple on-device neural translation (macOS 26+) → online HTTP plugins`.
   - AI mode: Supports OpenAI-compatible endpoints, Gemini, and local Ollama, with optional expression polishing and grammar notes.
   - Network gate: Turning off network access blocks all outbound HTTP requests in core so Keyling runs strictly offline.
 - **Vocabulary book**: Toggle with `Shift+Tab` (or enable auto-save in Preferences) and export to Anki TSV or CSV.
@@ -121,6 +121,7 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 ├── plugin_settings.json  # Plugin enabled states & API keys (chmod 0600)
 ├── keyling_user.db       # SQLite (WAL) user frequencies, coined words, bigrams, vocabulary
 ├── dicts/                # Synced Google 65k / CC-CEDICT files
+├── bergamot/             # Optional downloaded Mozilla Bergamot offline NMT models
 ├── themes/               # Imported or custom themes
 └── plugins/              # Custom translation plugins (.json / .js)
 ```

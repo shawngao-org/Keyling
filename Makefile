@@ -58,6 +58,7 @@ bundle: swift-build icons
 	cp data/mock_lexicon.tsv data/mock_bigrams.tsv data/base_chars.tsv "$(BUNDLE_DIR)/Contents/Resources/data/"; \
 	if [ -f data/synced/google_pinyin_65k.txt.gz ]; then cp data/synced/google_pinyin_65k.txt.gz "$(BUNDLE_DIR)/Contents/Resources/data/synced/"; fi; \
 	if [ -f data/synced/cedict_ts.u8.gz ]; then cp data/synced/cedict_ts.u8.gz "$(BUNDLE_DIR)/Contents/Resources/data/synced/"; fi; \
+	if [ -d data/bergamot ]; then cp -R data/bergamot "$(BUNDLE_DIR)/Contents/Resources/bergamot"; fi; \
 	mkdir -p "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/MacOS"; \
 	mkdir -p "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Resources"; \
 	cp "$$SWIFT_BIN" "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/MacOS/$(APP_NAME)Preferences"; \
