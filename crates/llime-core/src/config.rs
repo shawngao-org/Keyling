@@ -18,8 +18,16 @@ impl Default for InputMode {
     }
 }
 
+fn default_open_clipboard() -> String {
+    "Ctrl+Shift+V".to_string()
+}
+
+fn default_clipboard_max_items() -> usize {
+    50
+}
+
 /// Fully user-customizable shortcut bindings.
-/// Format examples: "Shift", "CapsLock", "Ctrl+Space", "Tab", "Shift+Tab", "Ctrl+T", "Ctrl+."
+/// Format examples: "Shift", "CapsLock", "Ctrl+Space", "Tab", "Shift+Tab", "Ctrl+T", "Ctrl+.", "Ctrl+Shift+V"
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShortcutConfig {
     pub switch_language: String,
@@ -28,6 +36,8 @@ pub struct ShortcutConfig {
     pub toggle_translation_mode: String,
     pub toggle_expand_candidates: String,
     pub toggle_punctuation: String,
+    #[serde(default = "default_open_clipboard")]
+    pub open_clipboard: String,
 }
 
 impl Default for ShortcutConfig {
@@ -39,6 +49,7 @@ impl Default for ShortcutConfig {
             toggle_translation_mode: "Ctrl+T".to_string(),
             toggle_expand_candidates: "Ctrl+E".to_string(),
             toggle_punctuation: "Ctrl+.".to_string(),
+            open_clipboard: default_open_clipboard(),
         }
     }
 }
@@ -129,6 +140,12 @@ pub struct AppConfig {
     /// Official MDBG CC-CEDICT bilingual dictionary URL.
     #[serde(default = "default_cedict_url")]
     pub dict_cedict_source_url: String,
+    /// Enable Win+V-style clipboard history recording (default ON).
+    #[serde(default = "default_true")]
+    pub clipboard_history_enabled: bool,
+    /// Maximum number of unpinned clipboard entries to retain (default 50).
+    #[serde(default = "default_clipboard_max_items")]
+    pub clipboard_max_items: usize,
 }
 
 impl Default for AppConfig {
@@ -159,6 +176,8 @@ impl Default for AppConfig {
             dict_last_sync_secs: 0,
             dict_google_source_url: DEFAULT_GOOGLE_PINYIN_URL.to_string(),
             dict_cedict_source_url: DEFAULT_CEDICT_URL.to_string(),
+            clipboard_history_enabled: true,
+            clipboard_max_items: default_clipboard_max_items(),
         }
     }
 }

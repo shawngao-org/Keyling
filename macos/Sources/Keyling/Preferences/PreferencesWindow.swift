@@ -547,6 +547,25 @@ struct PreferencesRootView: View {
                     .onChange(of: store.config.network_enabled) { _ in store.saveConfig() }
             }
 
+            Section(l10n.t(.secClipboard)) {
+                Toggle(l10n.t(.toggleClipboardHistory), isOn: $store.config.clipboard_history_enabled)
+                    .onChange(of: store.config.clipboard_history_enabled) { _ in store.saveConfig() }
+
+                Picker(l10n.t(.labelClipboardMaxItems), selection: $store.config.clipboard_max_items) {
+                    Text("25").tag(25)
+                    Text("50").tag(50)
+                    Text("100").tag(100)
+                    Text("200").tag(200)
+                }
+                .onChange(of: store.config.clipboard_max_items) { _ in store.saveConfig() }
+
+                Button(l10n.t(.btnClearClipboardHistory), role: .destructive) {
+                    _ = LlimeBridge.shared.clearClipboard(includePinned: true)
+                    LlimeIPC.notifyExternalStateDidChange()
+                    store.statusMessage = l10n.t(.statusClipboardCleared)
+                }
+            }
+
             Section(l10n.t(.secFuzzyPinyin)) {
                 Toggle(l10n.t(.toggleFuzzyPinyin), isOn: $store.config.fuzzy_pinyin.enabled)
                     .onChange(of: store.config.fuzzy_pinyin.enabled) { _ in store.saveConfig() }
@@ -657,6 +676,7 @@ struct PreferencesRootView: View {
                 TextField(l10n.t(.shortcutToggleTranslationMode), text: $store.config.shortcuts.toggle_translation_mode)
                 TextField(l10n.t(.shortcutToggleExpand), text: $store.config.shortcuts.toggle_expand_candidates)
                 TextField(l10n.t(.shortcutTogglePunctuation), text: $store.config.shortcuts.toggle_punctuation)
+                TextField(l10n.t(.shortcutOpenClipboard), text: $store.config.shortcuts.open_clipboard)
             }
             HStack {
                 Button(l10n.t(.btnApplyShortcuts)) { store.saveConfig() }
@@ -668,7 +688,8 @@ struct PreferencesRootView: View {
                         toggle_vocab_bookmark: "Shift+Tab",
                         toggle_translation_mode: "Ctrl+T",
                         toggle_expand_candidates: "Ctrl+E",
-                        toggle_punctuation: "Ctrl+."
+                        toggle_punctuation: "Ctrl+.",
+                        open_clipboard: "Ctrl+Shift+V"
                     )
                     store.saveConfig()
                 }

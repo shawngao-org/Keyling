@@ -105,6 +105,47 @@ struct ShortcutConfigDTO: Codable {
     var toggle_translation_mode: String
     var toggle_expand_candidates: String
     var toggle_punctuation: String
+    var open_clipboard: String
+
+    init(
+        switch_language: String,
+        toggle_target_language: String,
+        toggle_vocab_bookmark: String,
+        toggle_translation_mode: String,
+        toggle_expand_candidates: String,
+        toggle_punctuation: String,
+        open_clipboard: String = "Ctrl+Shift+V"
+    ) {
+        self.switch_language = switch_language
+        self.toggle_target_language = toggle_target_language
+        self.toggle_vocab_bookmark = toggle_vocab_bookmark
+        self.toggle_translation_mode = toggle_translation_mode
+        self.toggle_expand_candidates = toggle_expand_candidates
+        self.toggle_punctuation = toggle_punctuation
+        self.open_clipboard = open_clipboard
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch_language = try c.decode(String.self, forKey: .switch_language)
+        toggle_target_language = try c.decode(String.self, forKey: .toggle_target_language)
+        toggle_vocab_bookmark = try c.decode(String.self, forKey: .toggle_vocab_bookmark)
+        toggle_translation_mode = try c.decode(String.self, forKey: .toggle_translation_mode)
+        toggle_expand_candidates = try c.decode(String.self, forKey: .toggle_expand_candidates)
+        toggle_punctuation = try c.decode(String.self, forKey: .toggle_punctuation)
+        open_clipboard = try c.decodeIfPresent(String.self, forKey: .open_clipboard) ?? "Ctrl+Shift+V"
+    }
+}
+
+struct ClipboardItemDTO: Codable, Identifiable, Equatable {
+    let id: String
+    let content_type: String
+    let text_content: String
+    let image_path: String
+    let source_app: String
+    let pinned: Bool
+    let created_at_secs: UInt64
+    let updated_at_secs: UInt64
 }
 
 struct AppConfigDTO: Codable {
@@ -133,6 +174,8 @@ struct AppConfigDTO: Codable {
     var dict_last_sync_secs: UInt64
     var dict_google_source_url: String
     var dict_cedict_source_url: String
+    var clipboard_history_enabled: Bool
+    var clipboard_max_items: Int
 
     init(
         ui_language: String = "system",
@@ -159,7 +202,9 @@ struct AppConfigDTO: Codable {
         dict_sync_interval_hours: UInt64,
         dict_last_sync_secs: UInt64,
         dict_google_source_url: String,
-        dict_cedict_source_url: String
+        dict_cedict_source_url: String,
+        clipboard_history_enabled: Bool = true,
+        clipboard_max_items: Int = 50
     ) {
         self.ui_language = ui_language
         self.input_mode = input_mode
@@ -186,6 +231,8 @@ struct AppConfigDTO: Codable {
         self.dict_last_sync_secs = dict_last_sync_secs
         self.dict_google_source_url = dict_google_source_url
         self.dict_cedict_source_url = dict_cedict_source_url
+        self.clipboard_history_enabled = clipboard_history_enabled
+        self.clipboard_max_items = clipboard_max_items
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +262,8 @@ struct AppConfigDTO: Codable {
         dict_last_sync_secs = try c.decodeIfPresent(UInt64.self, forKey: .dict_last_sync_secs) ?? 0
         dict_google_source_url = try c.decodeIfPresent(String.self, forKey: .dict_google_source_url) ?? ""
         dict_cedict_source_url = try c.decodeIfPresent(String.self, forKey: .dict_cedict_source_url) ?? ""
+        clipboard_history_enabled = try c.decodeIfPresent(Bool.self, forKey: .clipboard_history_enabled) ?? true
+        clipboard_max_items = try c.decodeIfPresent(Int.self, forKey: .clipboard_max_items) ?? 50
     }
 }
 
@@ -675,5 +724,63 @@ final class LlimeBridge {
         }
         guard let data = json.data(using: .utf8) else { return nil }
         return try? decoder.decode(UiSnapshotDTO.self, from: data)
+    }
+
+    // MARK: - Clipboard History Bridge
+
+    func listClipboard() -> [ClipboardItemDTO] {
+        let json = consumeString(llime_clipboard_list_json(handle))
+        guard let data = json.data(using: .utf8),
+              let list = try? decoder.decode([ClipboardItemDTO].self, from: data) else { return [] }
+        return list
+    }
+
+    @discardableResult
+    func recordClipboard(
+        contentType: String,
+        textContent: String,
+        imagePath: String = "",
+        sourceApp: String = ""
+    ) -> [ClipboardItemDTO] {
+        let json = contentType.withCString { ct in
+            textContent.withCString { txt in
+                imagePath.withCString { img in
+                    sourceApp.withCString { app in
+                        consumeString(llime_clipboard_record_json(handle, ct, txt, img, app))
+                    }
+                }
+            }
+        }
+        guard let data = json.data(using: .utf8),
+              let list = try? decoder.decode([ClipboardItemDTO].self, from: data) else { return [] }
+        return list
+    }
+
+    @discardableResult
+    func toggleClipboardPin(id: String) -> [ClipboardItemDTO] {
+        let json = id.withCString { cstr in
+            consumeString(llime_clipboard_toggle_pin_json(handle, cstr))
+        }
+        guard let data = json.data(using: .utf8),
+              let list = try? decoder.decode([ClipboardItemDTO].self, from: data) else { return [] }
+        return list
+    }
+
+    @discardableResult
+    func deleteClipboardItem(id: String) -> [ClipboardItemDTO] {
+        let json = id.withCString { cstr in
+            consumeString(llime_clipboard_delete_json(handle, cstr))
+        }
+        guard let data = json.data(using: .utf8),
+              let list = try? decoder.decode([ClipboardItemDTO].self, from: data) else { return [] }
+        return list
+    }
+
+    @discardableResult
+    func clearClipboard(includePinned: Bool) -> [ClipboardItemDTO] {
+        let json = consumeString(llime_clipboard_clear_json(handle, includePinned))
+        guard let data = json.data(using: .utf8),
+              let list = try? decoder.decode([ClipboardItemDTO].self, from: data) else { return [] }
+        return list
     }
 }

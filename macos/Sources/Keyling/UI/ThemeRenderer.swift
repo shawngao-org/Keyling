@@ -792,7 +792,7 @@ struct FlexibleCandidateView: View {
 /// AppKit-native transparent click overlay that guarantees first-mouse clicks work inside
 /// a `LSBackgroundOnly` non-activating `NSPanel` (where SwiftUI `.onTapGesture` / `Button`
 /// ignore clicks because `NSApp.isActive == false` and `window.isKeyWindow == false`).
-private struct FirstMouseClickOverlay: NSViewRepresentable {
+struct FirstMouseClickOverlay: NSViewRepresentable {
     let onClick: () -> Void
 
     func makeNSView(context: Context) -> FirstMouseClickNSView {
@@ -806,7 +806,7 @@ private struct FirstMouseClickOverlay: NSViewRepresentable {
     }
 }
 
-private final class FirstMouseClickNSView: NSView {
+final class FirstMouseClickNSView: NSView {
     var onClick: (() -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

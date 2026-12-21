@@ -62,6 +62,18 @@ char *llime_inject_external_translation(
     const char *provider_id
 );
 
+char *llime_clipboard_list_json(LlimeHandle *handle);
+char *llime_clipboard_record_json(
+    LlimeHandle *handle,
+    const char *content_type,
+    const char *text_content,
+    const char *image_path,
+    const char *source_app
+);
+char *llime_clipboard_toggle_pin_json(LlimeHandle *handle, const char *id);
+char *llime_clipboard_delete_json(LlimeHandle *handle, const char *id);
+char *llime_clipboard_clear_json(LlimeHandle *handle, bool include_pinned);
+
 #ifdef __cplusplus
 }
 #endif

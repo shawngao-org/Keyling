@@ -566,6 +566,100 @@ pub unsafe extern "C" fn llime_inject_external_translation(
     to_c_string(json)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn llime_clipboard_list_json(handle: *mut LlimeHandle) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("[]".into());
+    }
+    let h = &*handle;
+    let Ok(rt) = h.runtime.lock() else {
+        return to_c_string("[]".into());
+    };
+    let json = serde_json::to_string(&rt.list_clipboard()).unwrap_or_else(|_| "[]".into());
+    to_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn llime_clipboard_record_json(
+    handle: *mut LlimeHandle,
+    content_type: *const c_char,
+    text_content: *const c_char,
+    image_path: *const c_char,
+    source_app: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("[]".into());
+    }
+    let ct = from_c_str(content_type).unwrap_or("text");
+    let txt = from_c_str(text_content).unwrap_or("");
+    let img = from_c_str(image_path).unwrap_or("");
+    let app = from_c_str(source_app).unwrap_or("");
+    let h = &*handle;
+    let Ok(mut rt) = h.runtime.lock() else {
+        return to_c_string("[]".into());
+    };
+    let items = rt.record_clipboard(ct, txt, img, app);
+    let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    to_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn llime_clipboard_toggle_pin_json(
+    handle: *mut LlimeHandle,
+    id: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("[]".into());
+    }
+    let Some(item_id) = from_c_str(id) else {
+        return to_c_string("[]".into());
+    };
+    let h = &*handle;
+    let Ok(mut rt) = h.runtime.lock() else {
+        return to_c_string("[]".into());
+    };
+    let items = rt.toggle_clipboard_pin(item_id);
+    let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    to_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn llime_clipboard_delete_json(
+    handle: *mut LlimeHandle,
+    id: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("[]".into());
+    }
+    let Some(item_id) = from_c_str(id) else {
+        return to_c_string("[]".into());
+    };
+    let h = &*handle;
+    let Ok(mut rt) = h.runtime.lock() else {
+        return to_c_string("[]".into());
+    };
+    let items = rt.delete_clipboard_item(item_id);
+    let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    to_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn llime_clipboard_clear_json(
+    handle: *mut LlimeHandle,
+    include_pinned: bool,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("[]".into());
+    }
+    let h = &*handle;
+    let Ok(mut rt) = h.runtime.lock() else {
+        return to_c_string("[]".into());
+    };
+    let items = rt.clear_clipboard(include_pinned);
+    let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    to_c_string(json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

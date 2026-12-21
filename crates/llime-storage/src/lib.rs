@@ -32,11 +32,24 @@ pub struct VocabEntry {
     pub review_count: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipboardItem {
+    pub id: String,
+    pub content_type: String,
+    pub text_content: String,
+    pub image_path: String,
+    pub source_app: String,
+    pub pinned: bool,
+    pub created_at_secs: u64,
+    pub updated_at_secs: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LoadedStorageState {
     pub user_words: Vec<DynamicWordStats>,
     pub learned_bigrams: Vec<(String, String, u32)>,
     pub vocab_entries: Vec<VocabEntry>,
+    pub clipboard_items: Vec<ClipboardItem>,
 }
 
 enum StorageCommand {
@@ -50,6 +63,21 @@ enum StorageCommand {
         source_word: String,
         target_lang: String,
     },
+    UpsertClipboard {
+        item: ClipboardItem,
+        max_items: usize,
+    },
+    SetClipboardPinned {
+        id: String,
+        pinned: bool,
+    },
+    DeleteClipboard {
+        id: String,
+    },
+    ClearClipboard {
+        include_pinned: bool,
+    },
+    ListClipboard(Sender<Result<Vec<ClipboardItem>, String>>),
     ImportGboardBatch {
         entries: Vec<GboardDictEntry>,
         now_secs: u64,
@@ -179,6 +207,101 @@ impl AsyncStorage {
                                 params![source_word, target_lang],
                             );
                         }
+                        StorageCommand::UpsertClipboard { item, max_items } => {
+                            let _ = conn.execute(
+                                "INSERT INTO clipboard_history
+                                 (id, content_type, text_content, image_path, source_app, pinned, created_at_secs, updated_at_secs)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                 ON CONFLICT(id) DO UPDATE SET
+                                    text_content = excluded.text_content,
+                                    image_path = CASE WHEN excluded.image_path != '' THEN excluded.image_path ELSE clipboard_history.image_path END,
+                                    source_app = CASE WHEN excluded.source_app != '' THEN excluded.source_app ELSE clipboard_history.source_app END,
+                                    updated_at_secs = excluded.updated_at_secs",
+                                params![
+                                    item.id,
+                                    item.content_type,
+                                    item.text_content,
+                                    item.image_path,
+                                    item.source_app,
+                                    if item.pinned { 1i64 } else { 0i64 },
+                                    item.created_at_secs as i64,
+                                    item.updated_at_secs as i64
+                                ],
+                            );
+                            let keep = max_items.clamp(10, 500) as i64;
+                            if let Ok(mut stmt) = conn.prepare(
+                                "SELECT id, image_path FROM clipboard_history
+                                 WHERE pinned = 0
+                                 ORDER BY updated_at_secs DESC
+                                 LIMIT -1 OFFSET ?1",
+                            ) {
+                                if let Ok(rows) = stmt.query_map(params![keep], |row| {
+                                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                                }) {
+                                    let stale: Vec<(String, String)> =
+                                        rows.filter_map(Result::ok).collect();
+                                    for (stale_id, img_path) in stale {
+                                        let _ = conn.execute(
+                                            "DELETE FROM clipboard_history WHERE id = ?1",
+                                            params![stale_id],
+                                        );
+                                        if !img_path.is_empty() {
+                                            let _ = std::fs::remove_file(&img_path);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        StorageCommand::SetClipboardPinned { id, pinned } => {
+                            let _ = conn.execute(
+                                "UPDATE clipboard_history SET pinned = ?1 WHERE id = ?2",
+                                params![if pinned { 1i64 } else { 0i64 }, id],
+                            );
+                        }
+                        StorageCommand::DeleteClipboard { id } => {
+                            let img_path: Option<String> = conn
+                                .query_row(
+                                    "SELECT image_path FROM clipboard_history WHERE id = ?1",
+                                    params![&id],
+                                    |row| row.get(0),
+                                )
+                                .ok();
+                            let _ = conn.execute(
+                                "DELETE FROM clipboard_history WHERE id = ?1",
+                                params![id],
+                            );
+                            if let Some(p) = img_path {
+                                if !p.is_empty() {
+                                    let _ = std::fs::remove_file(p);
+                                }
+                            }
+                        }
+                        StorageCommand::ClearClipboard { include_pinned } => {
+                            let query = if include_pinned {
+                                "SELECT image_path FROM clipboard_history WHERE image_path != ''"
+                            } else {
+                                "SELECT image_path FROM clipboard_history WHERE pinned = 0 AND image_path != ''"
+                            };
+                            if let Ok(mut stmt) = conn.prepare(query) {
+                                if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                                    for p in rows.filter_map(Result::ok) {
+                                        let _ = std::fs::remove_file(p);
+                                    }
+                                }
+                            }
+                            if include_pinned {
+                                let _ = conn.execute("DELETE FROM clipboard_history", []);
+                            } else {
+                                let _ = conn.execute(
+                                    "DELETE FROM clipboard_history WHERE pinned = 0",
+                                    [],
+                                );
+                            }
+                        }
+                        StorageCommand::ListClipboard(reply) => {
+                            let res = query_clipboard(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
                         StorageCommand::ImportGboardBatch { entries, now_secs } => {
                             if let Ok(tx_sql) = conn.unchecked_transaction() {
                                 for e in entries {
@@ -260,6 +383,39 @@ impl AsyncStorage {
             source_word,
             target_lang,
         });
+    }
+
+    pub fn upsert_clipboard_async(&self, item: ClipboardItem, max_items: usize) {
+        let _ = self
+            .tx
+            .try_send(StorageCommand::UpsertClipboard { item, max_items });
+    }
+
+    pub fn set_clipboard_pinned_async(&self, id: String, pinned: bool) {
+        let _ = self
+            .tx
+            .try_send(StorageCommand::SetClipboardPinned { id, pinned });
+    }
+
+    pub fn delete_clipboard_async(&self, id: String) {
+        let _ = self.tx.try_send(StorageCommand::DeleteClipboard { id });
+    }
+
+    pub fn clear_clipboard_async(&self, include_pinned: bool) {
+        let _ = self
+            .tx
+            .try_send(StorageCommand::ClearClipboard { include_pinned });
+    }
+
+    pub fn list_clipboard(&self) -> Result<Vec<ClipboardItem>, StorageError> {
+        let (reply_tx, reply_rx) = bounded(1);
+        self.tx
+            .send(StorageCommand::ListClipboard(reply_tx))
+            .map_err(|_| StorageError::WorkerClosed)?;
+        reply_rx
+            .recv()
+            .map_err(|_| StorageError::WorkerClosed)?
+            .map_err(|e| StorageError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))
     }
 
     pub fn import_gboard_tsv_async(&self, content: &str, now_secs: u64) -> Vec<GboardDictEntry> {
@@ -352,6 +508,16 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              added_at_secs INTEGER NOT NULL DEFAULT 0,
              review_count INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (source_word, target_lang)
+         );
+         CREATE TABLE IF NOT EXISTS clipboard_history (
+             id TEXT PRIMARY KEY,
+             content_type TEXT NOT NULL DEFAULT 'text',
+             text_content TEXT NOT NULL DEFAULT '',
+             image_path TEXT NOT NULL DEFAULT '',
+             source_app TEXT NOT NULL DEFAULT '',
+             pinned INTEGER NOT NULL DEFAULT 0,
+             created_at_secs INTEGER NOT NULL DEFAULT 0,
+             updated_at_secs INTEGER NOT NULL DEFAULT 0
          );",
     )
 }
@@ -394,9 +560,31 @@ fn query_vocab(conn: &Connection) -> rusqlite::Result<Vec<VocabEntry>> {
     rows.collect()
 }
 
+fn query_clipboard(conn: &Connection) -> rusqlite::Result<Vec<ClipboardItem>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, content_type, text_content, image_path, source_app, pinned, created_at_secs, updated_at_secs
+         FROM clipboard_history
+         ORDER BY pinned DESC, updated_at_secs DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(ClipboardItem {
+            id: row.get(0)?,
+            content_type: row.get(1)?,
+            text_content: row.get(2)?,
+            image_path: row.get(3)?,
+            source_app: row.get(4)?,
+            pinned: row.get::<_, i64>(5)? != 0,
+            created_at_secs: row.get::<_, i64>(6)?.max(0) as u64,
+            updated_at_secs: row.get::<_, i64>(7)?.max(0) as u64,
+        })
+    })?;
+    rows.collect()
+}
+
 fn query_all(conn: &Connection) -> rusqlite::Result<LoadedStorageState> {
     let user_words = query_user_words(conn)?;
     let vocab_entries = query_vocab(conn)?;
+    let clipboard_items = query_clipboard(conn)?;
     let mut stmt = conn.prepare("SELECT prev_word, next_word, count FROM learned_bigrams")?;
     let learned_bigrams = stmt
         .query_map([], |row| {
@@ -412,6 +600,7 @@ fn query_all(conn: &Connection) -> rusqlite::Result<LoadedStorageState> {
         user_words,
         learned_bigrams,
         vocab_entries,
+        clipboard_items,
     })
 }
 
@@ -513,5 +702,45 @@ mod tests {
         storage.delete_vocab_async("学习".into(), "en".into());
         storage.flush();
         assert!(storage.list_vocab().unwrap().is_empty());
+
+        // Clipboard persistence, pinning & clear-unpinned
+        storage.upsert_clipboard_async(
+            ClipboardItem {
+                id: "c1".into(),
+                content_type: "text".into(),
+                text_content: "first clip".into(),
+                image_path: String::new(),
+                source_app: "Notes".into(),
+                pinned: false,
+                created_at_secs: 100,
+                updated_at_secs: 100,
+            },
+            50,
+        );
+        storage.upsert_clipboard_async(
+            ClipboardItem {
+                id: "c2".into(),
+                content_type: "text".into(),
+                text_content: "second clip".into(),
+                image_path: String::new(),
+                source_app: "Safari".into(),
+                pinned: false,
+                created_at_secs: 200,
+                updated_at_secs: 200,
+            },
+            50,
+        );
+        storage.set_clipboard_pinned_async("c1".into(), true);
+        storage.flush();
+        let clips = storage.list_clipboard().unwrap();
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].id, "c1"); // pinned floats first
+        assert!(clips[0].pinned);
+
+        storage.clear_clipboard_async(false);
+        storage.flush();
+        let after_clear = storage.list_clipboard().unwrap();
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(after_clear[0].id, "c1");
     }
 }

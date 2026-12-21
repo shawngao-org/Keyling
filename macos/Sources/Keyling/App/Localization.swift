@@ -92,6 +92,13 @@ enum L10nKey {
     case secNetwork
     case toggleNetwork
 
+    // General Tab — Clipboard History
+    case secClipboard
+    case toggleClipboardHistory
+    case labelClipboardMaxItems
+    case btnClearClipboardHistory
+    case statusClipboardCleared
+
     // General Tab — Fuzzy Pinyin
     case secFuzzyPinyin
     case toggleFuzzyPinyin
@@ -139,6 +146,7 @@ enum L10nKey {
     case shortcutToggleTranslationMode
     case shortcutToggleExpand
     case shortcutTogglePunctuation
+    case shortcutOpenClipboard
     case btnApplyShortcuts
     case btnResetShortcuts
 
@@ -255,7 +263,15 @@ enum L10nKey {
     case menuLayoutHoriz
     case menuLayoutVert
     case menuSwitchThemeHeader
+    case menuOpenClipboard
     case menuPreferences
+
+    // Clipboard History Floating Panel (Win+V style)
+    case clipboardPanelTitle
+    case clipboardClearUnpinned
+    case clipboardEmptyTitle
+    case clipboardEmptyDesc
+    case clipboardFooterHint
 }
 
 final class L10n: ObservableObject {
@@ -521,6 +537,12 @@ final class L10n: ObservableObject {
         case .secNetwork: return "网络与隐私"
         case .toggleNetwork: return "允许联网翻译"
 
+        case .secClipboard: return "剪贴板历史"
+        case .toggleClipboardHistory: return "记录剪贴板历史（自动跳过密码管理器）"
+        case .labelClipboardMaxItems: return "最大保存条数"
+        case .btnClearClipboardHistory: return "清空剪贴板历史"
+        case .statusClipboardCleared: return "已清空剪贴板历史"
+
         case .secFuzzyPinyin: return "模糊音"
         case .toggleFuzzyPinyin: return "启用模糊音匹配"
         case .btnSaveFuzzy: return "保存模糊音设置"
@@ -563,6 +585,7 @@ final class L10n: ObservableObject {
         case .shortcutToggleTranslationMode: return "切换翻译模式"
         case .shortcutToggleExpand: return "展开 / 收起候选网格"
         case .shortcutTogglePunctuation: return "切换全角 / 半角标点"
+        case .shortcutOpenClipboard: return "打开剪贴板历史"
         case .btnApplyShortcuts: return "应用快捷键"
         case .btnResetShortcuts: return "恢复默认"
 
@@ -673,7 +696,14 @@ final class L10n: ObservableObject {
         case .menuLayoutHoriz: return "候选栏布局：横版"
         case .menuLayoutVert: return "候选栏布局：竖版"
         case .menuSwitchThemeHeader: return "切换主题"
+        case .menuOpenClipboard: return "剪贴板历史..."
         case .menuPreferences: return "偏好设置与主题管理..."
+
+        case .clipboardPanelTitle: return "剪贴板历史"
+        case .clipboardClearUnpinned: return "清空未固定"
+        case .clipboardEmptyTitle: return "暂无剪贴板记录"
+        case .clipboardEmptyDesc: return "复制文本或截图后将自动保存在这里"
+        case .clipboardFooterHint: return "↑↓ 选择 · Enter/1-9 粘贴 · P 固定 · ⌫ 删除 · Esc 关闭"
         }
     }
 
@@ -737,6 +767,12 @@ final class L10n: ObservableObject {
         case .secNetwork: return "Network & Privacy"
         case .toggleNetwork: return "Allow Network Translation"
 
+        case .secClipboard: return "Clipboard History"
+        case .toggleClipboardHistory: return "Record Clipboard History (skips password managers)"
+        case .labelClipboardMaxItems: return "Max Saved Items"
+        case .btnClearClipboardHistory: return "Clear Clipboard History"
+        case .statusClipboardCleared: return "Clipboard history cleared"
+
         case .secFuzzyPinyin: return "Fuzzy Pinyin"
         case .toggleFuzzyPinyin: return "Enable Fuzzy Pinyin"
         case .btnSaveFuzzy: return "Save Fuzzy Rules"
@@ -779,6 +815,7 @@ final class L10n: ObservableObject {
         case .shortcutToggleTranslationMode: return "Switch Translation Mode"
         case .shortcutToggleExpand: return "Expand / Collapse Grid"
         case .shortcutTogglePunctuation: return "Toggle Punctuation Width"
+        case .shortcutOpenClipboard: return "Open Clipboard History"
         case .btnApplyShortcuts: return "Apply Shortcuts"
         case .btnResetShortcuts: return "Reset Defaults"
 
@@ -889,7 +926,14 @@ final class L10n: ObservableObject {
         case .menuLayoutHoriz: return "Layout: Horizontal"
         case .menuLayoutVert: return "Layout: Vertical"
         case .menuSwitchThemeHeader: return "Switch Theme"
+        case .menuOpenClipboard: return "Clipboard History..."
         case .menuPreferences: return "Preferences & Themes..."
+
+        case .clipboardPanelTitle: return "Clipboard"
+        case .clipboardClearUnpinned: return "Clear all"
+        case .clipboardEmptyTitle: return "Clipboard history is empty"
+        case .clipboardEmptyDesc: return "Copied text and screenshots will appear here automatically"
+        case .clipboardFooterHint: return "↑↓ Move · Enter/1-9 Paste · P Pin · ⌫ Delete · Esc Close"
         }
     }
 
@@ -953,6 +997,12 @@ final class L10n: ObservableObject {
         case .secNetwork: return "ネットワークとプライバシー"
         case .toggleNetwork: return "オンライン翻訳を許可"
 
+        case .secClipboard: return "クリップボード履歴"
+        case .toggleClipboardHistory: return "クリップボード履歴を記録（パスワード除外）"
+        case .labelClipboardMaxItems: return "最大保存件数"
+        case .btnClearClipboardHistory: return "クリップボード履歴を消去"
+        case .statusClipboardCleared: return "クリップボード履歴を消去しました"
+
         case .secFuzzyPinyin: return "あいまいピンイン"
         case .toggleFuzzyPinyin: return "あいまい音を有効にする"
         case .btnSaveFuzzy: return "設定を保存"
@@ -995,6 +1045,7 @@ final class L10n: ObservableObject {
         case .shortcutToggleTranslationMode: return "翻訳モード切替"
         case .shortcutToggleExpand: return "候補グリッド展開 / 収納"
         case .shortcutTogglePunctuation: return "全角 / 半角句読点切替"
+        case .shortcutOpenClipboard: return "クリップボード履歴を開く"
         case .btnApplyShortcuts: return "ショートカットを適用"
         case .btnResetShortcuts: return "デフォルトに戻す"
 
@@ -1105,7 +1156,14 @@ final class L10n: ObservableObject {
         case .menuLayoutHoriz: return "候補レイアウト：横向き"
         case .menuLayoutVert: return "候補レイアウト：縦向き"
         case .menuSwitchThemeHeader: return "テーマ切替"
+        case .menuOpenClipboard: return "クリップボード履歴..."
         case .menuPreferences: return "環境設定とテーマ管理..."
+
+        case .clipboardPanelTitle: return "クリップボード"
+        case .clipboardClearUnpinned: return "すべて消去"
+        case .clipboardEmptyTitle: return "履歴はまだありません"
+        case .clipboardEmptyDesc: return "テキストや画像をコピーするとここに表示されます"
+        case .clipboardFooterHint: return "↑↓ 選択 · Enter/1-9 貼付 · P ピン留め · ⌫ 削除 · Esc 閉じる"
         }
     }
 }

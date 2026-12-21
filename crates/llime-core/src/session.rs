@@ -8,7 +8,9 @@ use llime_plugin::PluginManifest;
 use llime_storage::dict_sync::{
     default_dicts_dir, resolve_dictionary_paths, sync_official_dictionaries,
 };
-use llime_storage::{export_vocab_anki_tsv, export_vocab_csv, AsyncStorage, VocabEntry};
+use llime_storage::{
+    export_vocab_anki_tsv, export_vocab_csv, AsyncStorage, ClipboardItem, VocabEntry,
+};
 use llime_theme::{CandidateOrientation, ThemeDefinition, ThemeMeta, ThemeRegistry};
 use llime_translate::{TranslationCoordinator, TranslationMode, TranslationResult};
 use serde::{Deserialize, Serialize};
@@ -189,6 +191,7 @@ pub struct ImeRuntime {
     pending_phrase_text: String,
     punct_state: PunctuationAndPairState,
     vocab_keys: HashSet<(String, String)>,
+    clipboard_items: Vec<ClipboardItem>,
 
     // Async translation state with generation counter to prevent stale updates
     translation_gen: Arc<AtomicU64>,
@@ -252,6 +255,7 @@ impl ImeRuntime {
     ) -> Self {
         let mut engine = LanguageEngine::with_mock_data();
         let mut vocab_keys = HashSet::new();
+        let mut clipboard_items = Vec::new();
 
         if let Ok(loaded) = storage.load_all() {
             engine.overlay.load_stats(loaded.user_words);
@@ -261,6 +265,7 @@ impl ImeRuntime {
             for v in loaded.vocab_entries {
                 vocab_keys.insert((v.source_word, v.target_lang));
             }
+            clipboard_items = loaded.clipboard_items;
         }
 
         let translator = Arc::new(TranslationCoordinator::new(config.network_enabled, plugins));
@@ -292,6 +297,7 @@ impl ImeRuntime {
             pending_phrase_text: String::new(),
             punct_state: PunctuationAndPairState::default(),
             vocab_keys,
+            clipboard_items,
             translation_gen: Arc::new(AtomicU64::new(0)),
             async_translation: Arc::new(Mutex::new(AsyncTranslationState::Idle)),
             async_callback: None,
@@ -690,8 +696,18 @@ impl ImeRuntime {
                     return self.response(true, None, 0, 0);
                 }
                 "-" | "[" => {
-                    self.change_page(-1);
-                    return self.response(true, None, 0, 0);
+                    // In English mode on page 0, `-` types a hyphen (e.g. `well-known`, `:date-fr`)
+                    // instead of being a no-op page-up; `[` always pages up.
+                    if ev.key == "-"
+                        && self.config.input_mode == InputMode::English
+                        && !self.target_language_focused
+                        && self.page == 0
+                    {
+                        // fall through to printable character insertion
+                    } else {
+                        self.change_page(-1);
+                        return self.response(true, None, 0, 0);
+                    }
                 }
                 _ => {}
             }
@@ -774,7 +790,8 @@ impl ImeRuntime {
                     if self.config.enable_english_candidates
                         && (ch.is_ascii_alphabetic()
                             || (ch == ':' && self.preedit.is_empty())
-                            || ((ch == '\'' || ch == '-' || ch == ',' || ch == '_') && !self.preedit.is_empty()))
+                            || ((ch == '\'' || ch == '-' || ch == ',' || ch == '_' || (ch == '.' && self.preedit.starts_with(':')))
+                                && !self.preedit.is_empty()))
                     {
                         let pos = self.preedit_cursor.min(self.preedit.len());
                         self.preedit.insert(pos, ch);
@@ -905,17 +922,26 @@ impl ImeRuntime {
 
     fn recompute_candidates(&mut self) {
         let now = now_unix_secs();
+        let target_lang = self.active_target_lang().to_string();
+        let target_opt = if target_lang.is_empty() || target_lang.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            Some(target_lang.as_str())
+        };
         self.source_candidates = match self.config.input_mode {
-            InputMode::Chinese => self.engine.query_chinese_with_scheme(
+            InputMode::Chinese => self.engine.query_chinese_with_context(
                 &self.preedit,
                 self.config.pinyin_scheme,
                 self.config.jianpin_enabled,
                 &self.config.fuzzy_pinyin,
                 self.prev_committed_word.as_deref(),
+                target_opt,
                 now,
                 36,
             ),
-            InputMode::English => self.engine.query_english(&self.preedit, now, 36),
+            InputMode::English => self
+                .engine
+                .query_english_with_target(&self.preedit, target_opt, now, 36),
         };
         self.selected_source_idx = 0;
         self.selected_target_idx = 0;
@@ -937,7 +963,7 @@ impl ImeRuntime {
             }
             return;
         };
-        if top.kind == CandidateKind::Emoji {
+        if matches!(top.kind, CandidateKind::Emoji | CandidateKind::QuickInput(_)) {
             if let Ok(mut guard) = self.async_translation.lock() {
                 *guard = AsyncTranslationState::Idle;
             }
@@ -1075,7 +1101,7 @@ impl ImeRuntime {
         let Some(cand) = self.source_candidates.get(self.selected_source_idx) else {
             return (None, "disabled".to_string());
         };
-        if cand.kind == CandidateKind::Emoji {
+        if matches!(cand.kind, CandidateKind::Emoji | CandidateKind::QuickInput(_)) {
             return (None, "disabled".to_string());
         }
 
@@ -1342,7 +1368,7 @@ impl ImeRuntime {
         if let Some(cand) = self.source_candidates.get(self.selected_source_idx).cloned() {
             let is_special_kind = matches!(
                 cand.kind,
-                CandidateKind::Emoji | CandidateKind::Stroke
+                CandidateKind::Emoji | CandidateKind::Stroke | CandidateKind::QuickInput(_)
             );
             if !is_special_kind {
                 let prev = self.prev_committed_word.clone();
@@ -1516,10 +1542,10 @@ impl ImeRuntime {
                     let in_v = self
                         .vocab_keys
                         .contains(&(c.text.clone(), active_target.clone()));
-                    let annotation = if c.kind == CandidateKind::Stroke {
-                        self.engine.chinese_to_pinyin(&c.text)
-                    } else {
-                        String::new()
+                    let annotation = match c.kind {
+                        CandidateKind::Stroke => self.engine.chinese_to_pinyin(&c.text),
+                        CandidateKind::QuickInput(badge) => badge.as_str().to_string(),
+                        _ => String::new(),
                     };
                     UiCandidate {
                         index: i + 1,
@@ -1764,6 +1790,7 @@ impl ImeRuntime {
             for v in loaded.vocab_entries {
                 self.vocab_keys.insert((v.source_word, v.target_lang));
             }
+            self.clipboard_items = loaded.clipboard_items;
         }
 
         // If the Preferences process synced newer official dictionaries, hydrate them off-thread
@@ -1818,6 +1845,113 @@ impl ImeRuntime {
     pub fn export_gboard_tsv(&self) -> String {
         self.storage.export_gboard_tsv().unwrap_or_default()
     }
+
+    // MARK: - Win+V-style Clipboard History (in-memory read, async SQLite WAL write)
+
+    fn sort_clipboard_items(&mut self) {
+        self.clipboard_items.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at_secs.cmp(&a.updated_at_secs))
+        });
+    }
+
+    pub fn list_clipboard(&self) -> Vec<ClipboardItem> {
+        self.clipboard_items.clone()
+    }
+
+    pub fn record_clipboard(
+        &mut self,
+        content_type: &str,
+        text_content: &str,
+        image_path: &str,
+        source_app: &str,
+    ) -> Vec<ClipboardItem> {
+        if !self.config.clipboard_history_enabled {
+            return self.clipboard_items.clone();
+        }
+        let kind = if content_type == "image" { "image" } else { "text" };
+        if kind == "text" && text_content.trim().is_empty() {
+            return self.clipboard_items.clone();
+        }
+        if kind == "image" && image_path.trim().is_empty() {
+            return self.clipboard_items.clone();
+        }
+        let now = now_unix_secs();
+        let hash_input = if kind == "image" {
+            format!("image:{}", image_path)
+        } else {
+            format!("text:{}", text_content)
+        };
+        let id = fnv1a_64_hex(hash_input.as_bytes());
+        let max_items = self.config.clipboard_max_items.clamp(10, 500);
+
+        let updated_item = if let Some(existing) = self.clipboard_items.iter_mut().find(|x| x.id == id) {
+            existing.text_content = text_content.to_string();
+            if !image_path.is_empty() {
+                existing.image_path = image_path.to_string();
+            }
+            if !source_app.is_empty() {
+                existing.source_app = source_app.to_string();
+            }
+            existing.updated_at_secs = now;
+            existing.clone()
+        } else {
+            let item = ClipboardItem {
+                id: id.clone(),
+                content_type: kind.to_string(),
+                text_content: text_content.to_string(),
+                image_path: image_path.to_string(),
+                source_app: source_app.to_string(),
+                pinned: false,
+                created_at_secs: now,
+                updated_at_secs: now,
+            };
+            self.clipboard_items.push(item.clone());
+            item
+        };
+
+        self.sort_clipboard_items();
+        // Enforce max unpinned count in memory (storage worker mirrors this in SQLite)
+        let mut unpinned_seen = 0usize;
+        self.clipboard_items.retain(|item| {
+            if item.pinned {
+                true
+            } else {
+                unpinned_seen += 1;
+                unpinned_seen <= max_items
+            }
+        });
+
+        self.storage.upsert_clipboard_async(updated_item, max_items);
+        self.clipboard_items.clone()
+    }
+
+    pub fn toggle_clipboard_pin(&mut self, id: &str) -> Vec<ClipboardItem> {
+        if let Some(item) = self.clipboard_items.iter_mut().find(|x| x.id == id) {
+            item.pinned = !item.pinned;
+            let new_pin = item.pinned;
+            self.storage.set_clipboard_pinned_async(id.to_string(), new_pin);
+            self.sort_clipboard_items();
+        }
+        self.clipboard_items.clone()
+    }
+
+    pub fn delete_clipboard_item(&mut self, id: &str) -> Vec<ClipboardItem> {
+        self.clipboard_items.retain(|x| x.id != id);
+        self.storage.delete_clipboard_async(id.to_string());
+        self.clipboard_items.clone()
+    }
+
+    pub fn clear_clipboard(&mut self, include_pinned: bool) -> Vec<ClipboardItem> {
+        if include_pinned {
+            self.clipboard_items.clear();
+        } else {
+            self.clipboard_items.retain(|x| x.pinned);
+        }
+        self.storage.clear_clipboard_async(include_pinned);
+        self.clipboard_items.clone()
+    }
 }
 
 fn now_unix_secs() -> u64 {
@@ -1825,6 +1959,15 @@ fn now_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn fnv1a_64_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:016x}", hash)
 }
 
 #[cfg(test)]
@@ -2329,12 +2472,122 @@ mod tests {
             let bi = eng
                 .lookup_bilingual("扭曲", "zh-CN", "en")
                 .expect("CC-CEDICT entry for 扭曲");
-            assert!(
-                !bi.ipa.is_empty() && bi.ipa.starts_with('/'),
-                "expected offline IPA for 扭曲 ({:?}), got {:?}",
-                bi.translations,
-                bi.ipa
-            );
+        assert!(
+            !bi.ipa.is_empty() && bi.ipa.starts_with('/'),
+            "expected offline IPA for 扭曲 ({:?}), got {:?}",
+            bi.translations,
+            bi.ipa
+        );
         }
+    }
+
+    #[test]
+    fn multilingual_quick_inputs_work_across_chinese_english_and_colon_commands() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.learning_target_lang = "ja".to_string();
+        cfg.english_target_lang = "de".to_string();
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // 1. Chinese `rq` keeps `日期` at #1, shows Chinese date at #2, plus Japanese target date!
+        for ch in "rq".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_rq = rt.snapshot();
+        assert_eq!(snap_rq.candidates[0].text, "日期");
+        assert!(snap_rq.candidates.iter().any(|c| c.text.contains('年') && c.text.contains('月') && c.text.contains('日')));
+        assert!(snap_rq.candidates.iter().any(|c| c.text.contains("令和") || c.annotation == "日本語"));
+        rt.reset_composition();
+
+        // 2. Chinese `rqsj` puts formatted datetime directly at #1 with translation disabled
+        for ch in "rqsj".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_rqsj = rt.snapshot();
+        assert!(snap_rqsj.candidates[0].text.contains('年') && snap_rqsj.candidates[0].text.contains(':'));
+        assert_eq!(snap_rqsj.translation_status, "disabled");
+        rt.reset_composition();
+
+        // 3. Chinese locale-qualified shortcut `sjde` -> German time (`HH:MM Uhr`) at #1
+        for ch in "sjde".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_sjde = rt.snapshot();
+        assert!(snap_sjde.candidates[0].text.ends_with(" Uhr"));
+        assert_eq!(snap_sjde.candidates[0].annotation, "DE");
+        rt.reset_composition();
+
+        // 4. Switch to English mode: `date` keeps `date` at #1, shows English date & German target date
+        rt.handle_key(&key_special("Shift", false, false));
+        for ch in "date".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_date = rt.snapshot();
+        assert_eq!(snap_date.candidates[0].text, "date");
+        assert!(snap_date.candidates.iter().any(|c| c.text.contains(", 20")));
+        assert!(snap_date.candidates.iter().any(|c| c.annotation == "DE"));
+        rt.reset_composition();
+
+        // 5. English `datetime` puts formatted English datetime at #1
+        for ch in "datetime".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_dt = rt.snapshot();
+        assert!(snap_dt.candidates[0].text.contains("AM") || snap_dt.candidates[0].text.contains("PM"));
+        assert_eq!(snap_dt.translation_status, "disabled");
+        rt.reset_composition();
+
+        // 6. Native multilingual trigger `fecha` (Spanish) & colon command `:date-fr` (French)
+        for ch in "fecha".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_es = rt.snapshot();
+        assert!(snap_es.candidates.iter().any(|c| c.text.contains(" de ") && c.annotation == "ES"));
+        rt.reset_composition();
+
+        for ch in ":date-fr".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        let snap_fr = rt.snapshot();
+        assert_eq!(snap_fr.candidates[0].annotation, "FR");
+        assert_eq!(snap_fr.translation_status, "disabled");
+    }
+
+    #[test]
+    fn clipboard_history_records_dedups_pins_and_clears_unpinned() {
+        let mut cfg = AppConfig::default();
+        cfg.clipboard_history_enabled = true;
+        cfg.clipboard_max_items = 10;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        let l1 = rt.record_clipboard("text", "Hello Keyling", "", "Safari");
+        assert_eq!(l1.len(), 1);
+        let id1 = l1[0].id.clone();
+
+        let l2 = rt.record_clipboard("text", "Second snippet", "", "WeChat");
+        assert_eq!(l2.len(), 2);
+
+        // Deduplicate identical text
+        let l3 = rt.record_clipboard("text", "Hello Keyling", "", "Notes");
+        assert_eq!(l3.len(), 2);
+
+        // Pin first item -> floats to top and survives clear_unpinned
+        let pinned_list = rt.toggle_clipboard_pin(&id1);
+        assert_eq!(pinned_list[0].id, id1);
+        assert!(pinned_list[0].pinned);
+
+        let cleared = rt.clear_clipboard(false);
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].id, id1);
+
+        // Delete pinned explicitly
+        let empty = rt.delete_clipboard_item(&id1);
+        assert!(empty.is_empty());
+
+        // Disabled toggle ignores new recordings
+        let mut disabled_cfg = rt.config.clone();
+        disabled_cfg.clipboard_history_enabled = false;
+        rt.update_config(disabled_cfg);
+        assert!(rt.record_clipboard("text", "ignored", "", "Test").is_empty());
     }
 }

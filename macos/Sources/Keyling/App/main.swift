@@ -45,8 +45,9 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.disableAutomaticTermination("Keyling IMK Server Active")
         ProcessInfo.processInfo.disableSuddenTermination()
 
-        // Warm up Rust engine & storage overlay on launch
+        // Warm up Rust engine & storage overlay on launch, then start Win+V clipboard monitor
         _ = LlimeBridge.shared
+        ClipboardHistoryMonitor.shared.start()
 
         // Live-reload config, themes, plugins, and user DB whenever the standalone Preferences app saves
         ipcObserver = LlimeIPC.observeExternalStateDidChange {
