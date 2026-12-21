@@ -8,42 +8,36 @@ final class NonActivatingCandidatePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// NSHostingView subclass that accepts first-mouse clicks inside a non-activating LSBackgroundOnly panel
-/// and notifies its owner whenever SwiftUI finishes a layout pass whose fitting size changed.
-final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
-    var onLayoutFittingSizeChange: ((NSSize) -> Void)?
-    private var lastReportedSize: NSSize = .zero
-
+/// Plain AppKit container view that accepts first-mouse clicks and gives us 100% deterministic
+/// geometry control without AppKit/Auto Layout fighting manual `panel.setFrame(...)` on macOS 13–15.
+final class FirstMouseContainerView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+}
 
-    override func layout() {
-        super.layout()
-        guard let callback = onLayoutFittingSizeChange else { return }
-        let fit = fittingSize
-        guard fit.width.isFinite && fit.height.isFinite && fit.width > 1 && fit.height > 1 else { return }
-        let rounded = NSSize(width: ceil(fit.width), height: ceil(fit.height))
-        if abs(rounded.width - lastReportedSize.width) >= 1 || abs(rounded.height - lastReportedSize.height) >= 1 {
-            lastReportedSize = rounded
-            DispatchQueue.main.async {
-                callback(rounded)
-            }
-        }
-    }
-
-    func resetReportedSize() {
-        lastReportedSize = .zero
-    }
+/// NSHostingView subclass that accepts first-mouse clicks inside a non-activating LSBackgroundOnly panel.
+/// Retained for fixed-size panels such as `ClipboardPanelManager`.
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 }
 
 final class CandidateWindowManager {
     static let shared = CandidateWindowManager()
 
     private let panel: NonActivatingCandidatePanel
-    private let hostingView: FirstMouseHostingView<FlexibleCandidateView>
+    private let containerView: FirstMouseContainerView
+    /// Use `NSHostingController` (with `sizingOptions = []`, NOT bound to `panel.contentViewController`)
+    /// so `sizeThatFits(in:)` evaluates SwiftUI's `ViewGraph` layout **synchronously** on macOS 13, 14, 15, AND 26!
+    /// (`NSHostingView.fittingSize` returns stale/wrong cached Auto Layout sizes on macOS 13–15 when `sizingOptions = []`.)
+    private let hostingController: NSHostingController<FlexibleCandidateView>
     private var currentSnapshot: UiSnapshotDTO?
     private var currentTheme: ThemeDefinitionDTO?
     private var lastAnchorRect: NSRect = .zero
+    private var hasSessionAnchor: Bool = false
+    private var lastAppliedSize: NSSize = .zero
+    private var lastAppliedCornerRadius: Double = -1
+    private var lastAppliedHasDecorations: Bool?
     private var lockedAboveCursor: Bool?
     private var toastHideWorkItem: DispatchWorkItem?
     private var isAdjustingFrame = false
@@ -69,41 +63,41 @@ final class CandidateWindowManager {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.ignoresMouseEvents = false
 
-        hostingView = FirstMouseHostingView(
+        containerView = FirstMouseContainerView(frame: NSRect(x: 0, y: 0, width: 220, height: 52))
+        containerView.wantsLayer = true
+        containerView.layer?.backgroundColor = NSColor.clear.cgColor
+        containerView.translatesAutoresizingMaskIntoConstraints = true
+        containerView.autoresizingMask = [.width, .height]
+
+        hostingController = NSHostingController(
             rootView: FlexibleCandidateView(
                 snapshot: nil,
                 theme: nil,
                 onSelectCandidate: nil,
-                onToggleExpand: nil
+                onToggleExpand: nil,
+                onMeasuredSize: nil
             )
         )
-        hostingView.wantsLayer = true
-        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-        // IMPORTANT: Do NOT set `.intrinsicContentSize` here — on macOS 13-15 (especially M1 Pro / Retina)
-        // Auto Layout window-size constraints fight manual `panel.setFrame(...)` and clip overflowing views!
-        hostingView.sizingOptions = []
-        hostingView.translatesAutoresizingMaskIntoConstraints = true
-        hostingView.autoresizingMask = [.width, .height]
-        panel.contentView = hostingView
+        // CRITICAL for macOS 13–15: disable automatic AppKit window-sizing constraints so SwiftUI
+        // never fights `panel.setFrame(...)`, while `sizeThatFits(in:)` still queries ViewGraph synchronously.
+        hostingController.sizingOptions = []
+        let hostedView = hostingController.view
+        hostedView.wantsLayer = true
+        hostedView.layer?.backgroundColor = NSColor.clear.cgColor
+        hostedView.translatesAutoresizingMaskIntoConstraints = true
+        hostedView.autoresizingMask = []
+        hostedView.frame = containerView.bounds
 
-        hostingView.onLayoutFittingSizeChange = { [weak self] newSize in
-            guard let self = self,
-                  !self.isAdjustingFrame,
-                  let snap = self.currentSnapshot,
-                  let theme = self.currentTheme,
-                  snap.visible else { return }
-            let hasDecorations = !theme.decorations.isEmpty && !snap.preedit.isEmpty
-            self.applyFrame(
-                fittingSize: newSize,
-                cornerRadius: theme.layout.corner_radius,
-                hasDecorations: hasDecorations
-            )
-        }
+        containerView.addSubview(hostedView)
+        panel.contentView = containerView
     }
 
-    func update(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO, client: Any?) {
+    func update(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO, client: Any?, anchorMoved: Bool = false) {
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
+
+        let wasComposing = !(currentSnapshot?.preedit.isEmpty ?? true)
+        let wasVisible = panel.isVisible
 
         currentTheme = theme
         currentSnapshot = snapshot
@@ -113,15 +107,25 @@ final class CandidateWindowManager {
             return
         }
 
-        if let resolved = Self.resolveValidAnchorRect(from: client) {
-            lastAnchorRect = resolved
-        } else if !Self.isValidAnchorRect(lastAnchorRect) {
-            let mouse = NSEvent.mouseLocation
-            lastAnchorRect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
+        // During a continuous composition session, characterIndex 0 (start of marked text) stays anchored,
+        // so reuse `lastAnchorRect` and skip synchronous cross-process IMK XPC caret RPCs (2-8ms each in Electron/Qt!).
+        // Re-query immediately when a partial commit moved the caret forward (`anchorMoved == true`).
+        let isContinuingComposition = !anchorMoved && hasSessionAnchor && wasVisible && wasComposing && !snapshot.preedit.isEmpty
+        if !isContinuingComposition {
+            if let resolved = Self.resolveValidAnchorRect(from: client) {
+                lastAnchorRect = resolved
+                hasSessionAnchor = !snapshot.preedit.isEmpty
+            } else if !Self.isValidAnchorRect(lastAnchorRect) {
+                let mouse = NSEvent.mouseLocation
+                lastAnchorRect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
+                hasSessionAnchor = false
+            }
         }
 
-        syncRootViewAndLayout(snapshot: snapshot, theme: theme)
-        panel.orderFrontRegardless()
+        syncRootViewAndLayout(snapshot: snapshot, theme: theme, wasVisible: wasVisible)
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
 
         // Auto-dismiss standalone toast notifications (e.g. 中文 / EN switch badge) after 0.9s
         if snapshot.preedit.isEmpty && snapshot.status_toast != nil {
@@ -137,81 +141,148 @@ final class CandidateWindowManager {
     }
 
     func updateAsync(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO) {
+        let wasVisible = panel.isVisible
         currentTheme = theme
         currentSnapshot = snapshot
         if !snapshot.visible {
             hide()
             return
         }
-        syncRootViewAndLayout(snapshot: snapshot, theme: theme)
+        syncRootViewAndLayout(snapshot: snapshot, theme: theme, wasVisible: wasVisible)
     }
 
     func hide() {
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
         lockedAboveCursor = nil
+        hasSessionAnchor = false
+        lastAppliedSize = .zero
         currentSnapshot = nil
-        hostingView.resetReportedSize()
         panel.orderOut(nil)
     }
 
-    private func syncRootViewAndLayout(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO) {
+    private func syncRootViewAndLayout(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO, wasVisible: Bool) {
         let selectCb = onSelectCandidate
         let expandCb = onToggleExpand
-        // Direct value-typed rootView assignment forces SwiftUI to evaluate the new layout synchronously
-        // so `hostingView.fittingSize` never returns the stale size of the previous snapshot/toast!
-        hostingView.rootView = FlexibleCandidateView(
+        hostingController.rootView = FlexibleCandidateView(
             snapshot: snapshot,
             theme: theme,
             onSelectCandidate: selectCb,
-            onToggleExpand: expandCb
+            onToggleExpand: expandCb,
+            onMeasuredSize: { [weak self] measured in
+                self?.handleMeasuredContentSize(measured)
+            }
         )
-        hostingView.invalidateIntrinsicContentSize()
-        hostingView.layoutSubtreeIfNeeded()
 
-        let hasDecorations = !theme.decorations.isEmpty && !snapshot.preedit.isEmpty
-        let fit = hostingView.fittingSize
-        applyFrame(
-            fittingSize: fit,
-            cornerRadius: theme.layout.corner_radius,
-            hasDecorations: hasDecorations
-        )
-    }
-
-    private func applyFrame(fittingSize: NSSize, cornerRadius: Double, hasDecorations: Bool) {
-        guard fittingSize.width.isFinite && fittingSize.height.isFinite else { return }
         let screen = Self.screenFor(anchor: lastAnchorRect)
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let maxW = max(240, visibleFrame.width - 16)
         let maxH = max(120, visibleFrame.height - 16)
-        let size = NSSize(
+
+        // Synchronous SwiftUI ViewGraph measurement — works identically on macOS 13, 14, 15, and 26!
+        var fit = hostingController.sizeThatFits(in: CGSize(width: maxW, height: maxH))
+        if !fit.width.isFinite || !fit.height.isFinite || fit.width < 8 || fit.height < 8 {
+            hostingController.view.layoutSubtreeIfNeeded()
+            fit = hostingController.view.fittingSize
+        }
+
+        let hasDecorations = !theme.decorations.isEmpty && !snapshot.preedit.isEmpty
+        applyFrame(
+            fittingSize: fit,
+            cornerRadius: theme.layout.corner_radius,
+            hasDecorations: hasDecorations,
+            forceShadowRefresh: !wasVisible
+        )
+    }
+
+    /// Secondary safety net for macOS 13–15: if SwiftUI's actual rendered GeometryReader card size
+    /// differs from the synchronous `sizeThatFits` estimate (e.g. CJK/IPA font fallback or async image load),
+    /// immediately resize the panel to match so content is NEVER clipped on any edge.
+    private func handleMeasuredContentSize(_ measured: CGSize) {
+        guard !isAdjustingFrame,
+              measured.width.isFinite && measured.height.isFinite,
+              measured.width > 1 && measured.height > 1 else { return }
+        let clamped = clampedPanelSize(for: measured)
+        guard abs(clamped.width - lastAppliedSize.width) >= 1
+                || abs(clamped.height - lastAppliedSize.height) >= 1 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self,
+                  !self.isAdjustingFrame,
+                  let snap = self.currentSnapshot,
+                  let theme = self.currentTheme,
+                  snap.visible else { return }
+            let latestClamped = self.clampedPanelSize(for: measured)
+            guard abs(latestClamped.width - self.lastAppliedSize.width) >= 1
+                    || abs(latestClamped.height - self.lastAppliedSize.height) >= 1 else { return }
+            let hasDecorations = !theme.decorations.isEmpty && !snap.preedit.isEmpty
+            self.applyFrame(
+                fittingSize: latestClamped,
+                cornerRadius: theme.layout.corner_radius,
+                hasDecorations: hasDecorations,
+                forceShadowRefresh: true
+            )
+        }
+    }
+
+    private func clampedPanelSize(for fittingSize: CGSize) -> NSSize {
+        let screen = Self.screenFor(anchor: lastAnchorRect)
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxW = max(240, visibleFrame.width - 16)
+        let maxH = max(120, visibleFrame.height - 16)
+        return NSSize(
             width: min(maxW, max(64, ceil(fittingSize.width))),
             height: min(maxH, max(28, ceil(fittingSize.height)))
         )
+    }
+
+    private func applyFrame(
+        fittingSize: NSSize,
+        cornerRadius: Double,
+        hasDecorations: Bool,
+        forceShadowRefresh: Bool = false
+    ) {
+        guard fittingSize.width.isFinite && fittingSize.height.isFinite else { return }
+        let screen = Self.screenFor(anchor: lastAnchorRect)
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let size = clampedPanelSize(for: fittingSize)
 
         let origin = computeClampedOrigin(anchor: lastAnchorRect, panelSize: size, visibleFrame: visibleFrame)
 
         isAdjustingFrame = true
         defer { isAdjustingFrame = false }
 
+        let sizeChanged = abs(size.width - lastAppliedSize.width) >= 1
+            || abs(size.height - lastAppliedSize.height) >= 1
         let targetFrame = NSRect(origin: origin, size: size)
         if panel.frame != targetFrame {
             panel.setFrame(targetFrame, display: true)
         }
         let targetBounds = NSRect(origin: .zero, size: size)
-        if hostingView.frame != targetBounds {
-            hostingView.frame = targetBounds
+        if containerView.frame != targetBounds {
+            containerView.frame = targetBounds
         }
-        hostingView.layoutSubtreeIfNeeded()
+        let hostedView = hostingController.view
+        if hostedView.frame != targetBounds {
+            hostedView.frame = targetBounds
+        }
+        hostedView.layoutSubtreeIfNeeded()
 
-        if hasDecorations {
-            panel.contentView?.layer?.cornerRadius = 0
-            panel.contentView?.layer?.masksToBounds = false
-        } else {
-            panel.contentView?.layer?.cornerRadius = CGFloat(cornerRadius)
-            panel.contentView?.layer?.masksToBounds = true
+        if lastAppliedHasDecorations != hasDecorations || lastAppliedCornerRadius != cornerRadius {
+            if hasDecorations {
+                containerView.layer?.cornerRadius = 0
+                containerView.layer?.masksToBounds = false
+            } else {
+                containerView.layer?.cornerRadius = CGFloat(cornerRadius)
+                containerView.layer?.masksToBounds = true
+            }
+            lastAppliedHasDecorations = hasDecorations
+            lastAppliedCornerRadius = cornerRadius
         }
-        panel.invalidateShadow()
+        // Only invalidate WindowServer offscreen shadow when geometry or visibility actually changed
+        if sizeChanged || forceShadowRefresh {
+            lastAppliedSize = size
+            panel.invalidateShadow()
+        }
     }
 
     private func computeClampedOrigin(anchor: NSRect, panelSize: NSSize, visibleFrame: NSRect) -> NSPoint {
@@ -257,24 +328,47 @@ final class CandidateWindowManager {
     static func resolveValidAnchorRect(from client: Any?) -> NSRect? {
         guard let textInput = client as? IMKTextInput else { return nil }
 
-        var rect = NSRect.zero
-        _ = textInput.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-        if isValidAnchorRect(rect) {
-            return normalizeAnchorRect(rect)
+        // 1. Primary IMK API: `attributes(forCharacterIndex: 0, lineHeightRectangle:)`
+        //    In InputMethodKit, index 0 here is relative to the active marked composition,
+        //    whereas `firstRect(forCharacterRange:)` uses absolute document offsets!
+        var rectAttr = NSRect.zero
+        _ = textInput.attributes(forCharacterIndex: 0, lineHeightRectangle: &rectAttr)
+        if isValidAnchorRect(rectAttr) && rectAttr.height <= 120 {
+            return normalizeAnchorRect(rectAttr)
         }
 
+        // 2. Fallback using the actual markedRange / selectedRange document offset (NEVER hardcoded 0 first!)
         var actual = NSRange(location: 0, length: 0)
-        let rect0 = textInput.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: &actual)
-        if isValidAnchorRect(rect0) {
-            return normalizeAnchorRect(rect0)
+        let marked = textInput.markedRange()
+        if marked.location != NSNotFound {
+            let rectMarked = textInput.firstRect(
+                forCharacterRange: NSRange(location: marked.location, length: 0),
+                actualRange: &actual
+            )
+            if isValidAnchorRect(rectMarked) && rectMarked.height <= 120 {
+                return normalizeAnchorRect(rectMarked)
+            }
         }
 
         let sel = textInput.selectedRange()
         if sel.location != NSNotFound {
-            let rectSel = textInput.firstRect(forCharacterRange: NSRange(location: sel.location, length: 0), actualRange: &actual)
-            if isValidAnchorRect(rectSel) {
+            let rectSel = textInput.firstRect(
+                forCharacterRange: NSRange(location: sel.location, length: 0),
+                actualRange: &actual
+            )
+            if isValidAnchorRect(rectSel) && rectSel.height <= 120 {
                 return normalizeAnchorRect(rectSel)
             }
+        }
+
+        // 3. Fallback to `attributes` even if reported height was tall, or `firstRect(0, 0)` only as last resort
+        if isValidAnchorRect(rectAttr) {
+            return normalizeAnchorRect(rectAttr)
+        }
+
+        let rect0 = textInput.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: &actual)
+        if isValidAnchorRect(rect0) {
+            return normalizeAnchorRect(rect0)
         }
 
         return nil
@@ -285,8 +379,8 @@ final class CandidateWindowManager {
                 && rect.size.width.isFinite && rect.size.height.isFinite else {
             return false
         }
-        // Reject uninitialized `(0, 0, *, *)` returned by Electron/Qt before caret metrics are ready
-        if rect.origin.x == 0 && rect.origin.y == 0 {
+        // Reject uninitialized `(0, 0)` or bottom-left degenerate origin returned by Electron/Qt before caret metrics are ready
+        if rect.origin.x <= 1 && rect.origin.y <= 1 {
             return false
         }
         // Ensure point lies within or reasonably near at least one connected screen

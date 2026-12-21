@@ -44,8 +44,10 @@ final class AppleOfflineTranslator: @unchecked Sendable {
         completion: ((AvailabilityStatus) -> Void)? = nil
     ) {
         let pairKey = "\(sourceLang)->\(targetLang)"
-        #if canImport(Translation)
-        if #available(macOS 15.0, *) {
+        // Headless `TranslationSession(installedSource:target:)` requires macOS 26.0+ (Swift 6.2 SDK).
+        // On macOS 13–15 report `.unsupported` accurately so Preferences falls back cleanly to local CC-CEDICT + plugins.
+        #if canImport(Translation) && compiler(>=6.2)
+        if #available(macOS 26.0, *) {
             let srcId = Self.appleLocaleIdentifier(for: sourceLang)
             let tgtId = Self.appleLocaleIdentifier(for: targetLang)
             Task {
@@ -105,21 +107,25 @@ final class AppleOfflineTranslator: @unchecked Sendable {
             let srcId = Self.appleLocaleIdentifier(for: sourceLang)
             let tgtId = Self.appleLocaleIdentifier(for: targetLang)
             let pairKey = "\(sourceLang)->\(targetLang)"
+            let knownStatus = pairStatusCache[pairKey]
             currentTask = Task {
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                // 110ms debounce prevents waking Apple Neural Engine on throwaway mid-word prefixes during fast typing
+                try? await Task.sleep(nanoseconds: 110_000_000)
                 if Task.isCancelled { return }
 
-                let avail = LanguageAvailability()
                 let src = Locale.Language(identifier: srcId)
                 let tgt = Locale.Language(identifier: tgtId)
-                let st = await avail.status(from: src, to: tgt)
-                if st != .installed {
-                    DispatchQueue.main.async {
-                        self.pairStatusCache[pairKey] = (st == .supported) ? .supported : .unsupported
+                if knownStatus != .installed {
+                    let avail = LanguageAvailability()
+                    let st = await avail.status(from: src, to: tgt)
+                    if st != .installed {
+                        DispatchQueue.main.async {
+                            self.pairStatusCache[pairKey] = (st == .supported) ? .supported : .unsupported
+                        }
+                        return
                     }
-                    return
+                    if Task.isCancelled { return }
                 }
-                if Task.isCancelled { return }
 
                 let session = TranslationSession(installedSource: src, target: tgt)
                 do {

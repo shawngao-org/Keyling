@@ -78,11 +78,17 @@ final class ThemeImageCache {
 struct VibrancyBackgroundView: NSViewRepresentable {
     let vibrancy: String
     let fallbackHex: String
+    var cornerRadius: Double = 0
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
         view.state = .active
+        view.wantsLayer = true
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         configure(view)
         return view
     }
@@ -96,6 +102,8 @@ struct VibrancyBackgroundView: NSViewRepresentable {
     }
 
     private func configure(_ view: NSVisualEffectView) {
+        view.layer?.cornerRadius = CGFloat(cornerRadius)
+        view.layer?.masksToBounds = cornerRadius > 0
         switch vibrancy {
         case "hud_window":
             view.material = .hudWindow
@@ -112,6 +120,16 @@ struct VibrancyBackgroundView: NSViewRepresentable {
     }
 }
 
+private struct CandidateCardSizePreferenceKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next.width > 0 && next.height > 0 {
+            value = next
+        }
+    }
+}
+
 // MARK: - Flexible Declarative Slot-Based Candidate Window View
 
 struct FlexibleCandidateView: View {
@@ -119,6 +137,7 @@ struct FlexibleCandidateView: View {
     let theme: ThemeDefinitionDTO?
     let onSelectCandidate: ((Int) -> Void)?
     let onToggleExpand: (() -> Void)?
+    var onMeasuredSize: ((CGSize) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -155,7 +174,11 @@ struct FlexibleCandidateView: View {
             .background(
                 ZStack {
                     if palette.vibrancy != "none" {
-                        VibrancyBackgroundView(vibrancy: palette.vibrancy, fallbackHex: palette.background)
+                        VibrancyBackgroundView(
+                            vibrancy: palette.vibrancy,
+                            fallbackHex: palette.background,
+                            cornerRadius: layout.corner_radius
+                        )
                     }
                     if let gradColors = palette.background_gradient, gradColors.count >= 2 {
                         linearGradient(colors: gradColors, angleDegrees: palette.gradient_angle)
@@ -177,24 +200,36 @@ struct FlexibleCandidateView: View {
                     .stroke(Color(hex: palette.border), lineWidth: layout.border_width)
             )
 
-            if showDecorations {
-                card
-                    .overlay(alignment: .topLeading) {
-                        decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .topLeading, matchAnchors: ["top_left"])
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .topTrailing, matchAnchors: ["top_right"])
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .bottomLeading, matchAnchors: ["bottom_left"])
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .bottomTrailing, matchAnchors: ["bottom_right", "right"])
-                    }
-                    .padding(overflow)
-                    .fixedSize()
-            } else {
-                card.fixedSize()
+            Group {
+                if showDecorations {
+                    card
+                        .overlay(alignment: .topLeading) {
+                            decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .topLeading, matchAnchors: ["top_left"])
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .topTrailing, matchAnchors: ["top_right"])
+                        }
+                        .overlay(alignment: .bottomLeading) {
+                            decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .bottomLeading, matchAnchors: ["bottom_left"])
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            decorationsOverlay(decorations: theme.decorations, baseDir: theme.base_dir, alignment: .bottomTrailing, matchAnchors: ["bottom_right", "right"])
+                        }
+                        .padding(overflow)
+                        .fixedSize()
+                } else {
+                    card.fixedSize()
+                }
+            }
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: CandidateCardSizePreferenceKey.self, value: geo.size)
+                }
+            )
+            .onPreferenceChange(CandidateCardSizePreferenceKey.self) { size in
+                if size.width > 1 && size.height > 1 {
+                    onMeasuredSize?(size)
+                }
             }
         }
     }
@@ -449,7 +484,7 @@ struct FlexibleCandidateView: View {
             )
             VStack(alignment: .leading, spacing: 6) {
                 LazyVGrid(columns: cols, alignment: .leading, spacing: 6) {
-                    ForEach(Array(snap.candidates.enumerated()), id: \.element.id) { idx, cand in
+                    ForEach(Array(snap.candidates.enumerated()), id: \.offset) { idx, cand in
                         candidatePill(
                             cand: cand,
                             isSelected: idx == snap.selected_index,
@@ -477,7 +512,7 @@ struct FlexibleCandidateView: View {
             }
         } else if snap.orientation == "vertical" {
             VStack(alignment: .leading, spacing: layout.candidate_spacing) {
-                ForEach(Array(snap.candidates.enumerated()), id: \.element.id) { idx, cand in
+                ForEach(Array(snap.candidates.enumerated()), id: \.offset) { idx, cand in
                     candidatePill(
                         cand: cand,
                         isSelected: idx == snap.selected_index,
@@ -505,7 +540,7 @@ struct FlexibleCandidateView: View {
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: layout.candidate_spacing) {
-                    ForEach(Array(snap.candidates.enumerated()), id: \.element.id) { idx, cand in
+                    ForEach(Array(snap.candidates.enumerated()), id: \.offset) { idx, cand in
                         candidatePill(
                             cand: cand,
                             isSelected: idx == snap.selected_index,
@@ -795,6 +830,10 @@ struct FirstMouseClickOverlay: NSViewRepresentable {
 
     func makeNSView(context: Context) -> FirstMouseClickNSView {
         let view = FirstMouseClickNSView()
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         view.onClick = onClick
         return view
     }

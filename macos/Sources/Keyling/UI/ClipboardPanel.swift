@@ -147,6 +147,16 @@ final class ClipboardPanelManager {
     private var globalClickMonitor: Any?
     private var activeClient: Any?
 
+    private struct ParsedShortcut {
+        let raw: String
+        let ctrl: Bool
+        let shift: Bool
+        let alt: Bool
+        let cmd: Bool
+        let key: String
+    }
+    private var cachedShortcut: ParsedShortcut?
+
     private(set) var isVisible: Bool = false
 
     private init() {
@@ -310,40 +320,47 @@ final class ClipboardPanelManager {
     }
 
     func matchesConfiguredShortcut(_ event: NSEvent) -> Bool {
-        guard let binding = bridge.getConfig()?.shortcuts.open_clipboard.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let binding = bridge.getConfig()?.shortcuts.open_clipboard,
               !binding.isEmpty else {
             return false
         }
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        var reqCtrl = false
-        var reqShift = false
-        var reqAlt = false
-        var reqCmd = false
-        var reqKey = ""
-
-        for raw in binding.split(separator: "+") {
-            let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            switch tok {
-            case "ctrl", "control": reqCtrl = true
-            case "shift": reqShift = true
-            case "alt", "option", "opt": reqAlt = true
-            case "cmd", "command", "meta", "super": reqCmd = true
-            default: reqKey = tok
+        let parsed: ParsedShortcut
+        if let cached = cachedShortcut, cached.raw == binding {
+            parsed = cached
+        } else {
+            let trimmed = binding.trimmingCharacters(in: .whitespacesAndNewlines)
+            var reqCtrl = false
+            var reqShift = false
+            var reqAlt = false
+            var reqCmd = false
+            var reqKey = ""
+            for raw in trimmed.split(separator: "+") {
+                let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch tok {
+                case "ctrl", "control": reqCtrl = true
+                case "shift": reqShift = true
+                case "alt", "option", "opt": reqAlt = true
+                case "cmd", "command", "meta", "super": reqCmd = true
+                default: reqKey = tok
+                }
             }
+            parsed = ParsedShortcut(raw: binding, ctrl: reqCtrl, shift: reqShift, alt: reqAlt, cmd: reqCmd, key: reqKey)
+            cachedShortcut = parsed
         }
-        guard !reqKey.isEmpty else { return false }
-        if mods.contains(.control) != reqCtrl
-            || mods.contains(.shift) != reqShift
-            || mods.contains(.option) != reqAlt
-            || mods.contains(.command) != reqCmd {
+        guard !parsed.key.isEmpty else { return false }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods.contains(.control) != parsed.ctrl
+            || mods.contains(.shift) != parsed.shift
+            || mods.contains(.option) != parsed.alt
+            || mods.contains(.command) != parsed.cmd {
             return false
         }
         let actualKey = (event.charactersIgnoringModifiers ?? "").lowercased()
-        if actualKey == reqKey {
+        if actualKey == parsed.key {
             return true
         }
         // Fallback by virtual keycode for common letters (works even when Option/Ctrl remaps chars)
-        if reqKey == "v" && Int(event.keyCode) == kVK_ANSI_V {
+        if parsed.key == "v" && Int(event.keyCode) == kVK_ANSI_V {
             return true
         }
         return false
@@ -560,10 +577,15 @@ struct ClipboardHistoryPanelView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             ZStack {
                 if palette.vibrancy != "none" {
-                    VibrancyBackgroundView(vibrancy: palette.vibrancy, fallbackHex: palette.background)
+                    VibrancyBackgroundView(
+                        vibrancy: palette.vibrancy,
+                        fallbackHex: palette.background,
+                        cornerRadius: cornerRadius
+                    )
                 }
                 if let gradColors = palette.backgroundGradient, gradColors.count >= 2 {
                     LinearGradient(
