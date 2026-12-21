@@ -1,9 +1,18 @@
 APP_NAME := Keyling
 VERSION ?= $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" macos/Resources/Info.plist 2>/dev/null || echo 0.1.0)
+ARCH ?= $(shell uname -m)
+ifeq ($(ARCH),x86_64)
+RUST_TARGET := x86_64-apple-darwin
+SWIFT_ARCH := x86_64
+else
+RUST_TARGET := aarch64-apple-darwin
+SWIFT_ARCH := arm64
+endif
+ARTIFACT_SUFFIX ?=
 BUNDLE_DIR := build/$(APP_NAME).app
 DIST_DIR := dist
-PKG_PATH := $(DIST_DIR)/$(APP_NAME)-$(VERSION).pkg
-DMG_PATH := $(DIST_DIR)/$(APP_NAME)-$(VERSION).dmg
+PKG_PATH := $(DIST_DIR)/$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).pkg
+DMG_PATH := $(DIST_DIR)/$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).dmg
 INSTALL_DIR := $(HOME)/Library/Input Methods/$(APP_NAME).app
 
 # Optional signing identities for release distribution:
@@ -19,51 +28,54 @@ rust-test:
 	cargo test --workspace
 
 rust-release:
-	MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release -p llime-ffi
+	MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --target $(RUST_TARGET) -p llime-ffi
+	mkdir -p target/release
+	cp "target/$(RUST_TARGET)/release/libllime_ffi.a" "target/release/libllime_ffi.a"
 
 swift-build: rust-release
 	@# Always force SwiftPM to relink against updated Rust staticlib libllime_ffi.a!
-	rm -f macos/.build/release/$(APP_NAME) macos/.build/arm64-apple-macosx/release/$(APP_NAME)
-	cd macos && swift build -c release
+	rm -f macos/.build/release/$(APP_NAME) macos/.build/$(SWIFT_ARCH)-apple-macosx/release/$(APP_NAME)
+	cd macos && swift build -c release --arch $(SWIFT_ARCH)
 
 icons:
 	swift scripts/generate_icons.swift
 
 bundle: swift-build icons
-	rm -rf "$(BUNDLE_DIR)"
-	mkdir -p "$(BUNDLE_DIR)/Contents/MacOS"
-	mkdir -p "$(BUNDLE_DIR)/Contents/Resources"
-	cp macos/.build/release/$(APP_NAME) "$(BUNDLE_DIR)/Contents/MacOS/$(APP_NAME)"
-	cp macos/Resources/Info.plist "$(BUNDLE_DIR)/Contents/Info.plist"
-	cp macos/Resources/MenuIcon.pdf "$(BUNDLE_DIR)/Contents/Resources/MenuIcon.pdf"
-	@if [ -f macos/Resources/AppIcon.icns ]; then cp macos/Resources/AppIcon.icns "$(BUNDLE_DIR)/Contents/Resources/AppIcon.icns"; fi
-	cp -R macos/Resources/en.lproj "$(BUNDLE_DIR)/Contents/Resources/en.lproj"
-	cp -R macos/Resources/zh-Hans.lproj "$(BUNDLE_DIR)/Contents/Resources/zh-Hans.lproj"
-	cp -R themes "$(BUNDLE_DIR)/Contents/Resources/themes"
-	cp -R plugins "$(BUNDLE_DIR)/Contents/Resources/plugins"
-	mkdir -p "$(BUNDLE_DIR)/Contents/Resources/data/synced"
-	cp data/mock_lexicon.tsv data/mock_bigrams.tsv data/base_chars.tsv "$(BUNDLE_DIR)/Contents/Resources/data/"
-	@if [ -f data/synced/google_pinyin_65k.txt.gz ]; then cp data/synced/google_pinyin_65k.txt.gz "$(BUNDLE_DIR)/Contents/Resources/data/synced/"; fi
-	@if [ -f data/synced/cedict_ts.u8.gz ]; then cp data/synced/cedict_ts.u8.gz "$(BUNDLE_DIR)/Contents/Resources/data/synced/"; fi
-	mkdir -p "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/MacOS"
-	mkdir -p "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Resources"
-	cp macos/.build/release/$(APP_NAME) "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/MacOS/$(APP_NAME)Preferences"
-	cp macos/Resources/PreferencesInfo.plist "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Info.plist"
-	@if [ -f macos/Resources/AppIcon.icns ]; then cp macos/Resources/AppIcon.icns "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Resources/AppIcon.icns"; fi
+	@SWIFT_BIN="$$(cd macos && swift build -c release --arch $(SWIFT_ARCH) --show-bin-path)/$(APP_NAME)"; \
+	rm -rf "$(BUNDLE_DIR)"; \
+	mkdir -p "$(BUNDLE_DIR)/Contents/MacOS"; \
+	mkdir -p "$(BUNDLE_DIR)/Contents/Resources"; \
+	cp "$$SWIFT_BIN" "$(BUNDLE_DIR)/Contents/MacOS/$(APP_NAME)"; \
+	cp macos/Resources/Info.plist "$(BUNDLE_DIR)/Contents/Info.plist"; \
+	cp macos/Resources/MenuIcon.pdf "$(BUNDLE_DIR)/Contents/Resources/MenuIcon.pdf"; \
+	if [ -f macos/Resources/AppIcon.icns ]; then cp macos/Resources/AppIcon.icns "$(BUNDLE_DIR)/Contents/Resources/AppIcon.icns"; fi; \
+	cp -R macos/Resources/en.lproj "$(BUNDLE_DIR)/Contents/Resources/en.lproj"; \
+	cp -R macos/Resources/zh-Hans.lproj "$(BUNDLE_DIR)/Contents/Resources/zh-Hans.lproj"; \
+	cp -R themes "$(BUNDLE_DIR)/Contents/Resources/themes"; \
+	cp -R plugins "$(BUNDLE_DIR)/Contents/Resources/plugins"; \
+	mkdir -p "$(BUNDLE_DIR)/Contents/Resources/data/synced"; \
+	cp data/mock_lexicon.tsv data/mock_bigrams.tsv data/base_chars.tsv "$(BUNDLE_DIR)/Contents/Resources/data/"; \
+	if [ -f data/synced/google_pinyin_65k.txt.gz ]; then cp data/synced/google_pinyin_65k.txt.gz "$(BUNDLE_DIR)/Contents/Resources/data/synced/"; fi; \
+	if [ -f data/synced/cedict_ts.u8.gz ]; then cp data/synced/cedict_ts.u8.gz "$(BUNDLE_DIR)/Contents/Resources/data/synced/"; fi; \
+	mkdir -p "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/MacOS"; \
+	mkdir -p "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Resources"; \
+	cp "$$SWIFT_BIN" "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/MacOS/$(APP_NAME)Preferences"; \
+	cp macos/Resources/PreferencesInfo.plist "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Info.plist"; \
+	if [ -f macos/Resources/AppIcon.icns ]; then cp macos/Resources/AppIcon.icns "$(BUNDLE_DIR)/Contents/Helpers/$(APP_NAME)Preferences.app/Contents/Resources/AppIcon.icns"; fi
 	codesign --force --deep --sign "$(SIGN_IDENTITY)" "$(BUNDLE_DIR)"
 	codesign --verify --deep --strict "$(BUNDLE_DIR)"
-	@echo "✅ Built and signed $(BUNDLE_DIR)"
+	@echo "✅ Built and signed $(BUNDLE_DIR) (arch: $$(lipo -archs "$(BUNDLE_DIR)/Contents/MacOS/$(APP_NAME)"))"
 
 pkg: bundle
 	chmod +x scripts/packaging/build_pkg.sh
-	INSTALLER_IDENTITY="$(INSTALLER_IDENTITY)" scripts/packaging/build_pkg.sh "$(APP_NAME)" "$(VERSION)" "$(BUNDLE_DIR)" "$(DIST_DIR)"
+	INSTALLER_IDENTITY="$(INSTALLER_IDENTITY)" scripts/packaging/build_pkg.sh "$(APP_NAME)" "$(VERSION)" "$(BUNDLE_DIR)" "$(DIST_DIR)" "$(ARTIFACT_SUFFIX)"
 
 dmg: pkg
 	chmod +x scripts/packaging/build_dmg.sh
-	SIGN_IDENTITY="$(SIGN_IDENTITY)" scripts/packaging/build_dmg.sh "$(APP_NAME)" "$(VERSION)" "$(BUNDLE_DIR)" "$(PKG_PATH)" "$(DIST_DIR)"
+	SIGN_IDENTITY="$(SIGN_IDENTITY)" scripts/packaging/build_dmg.sh "$(APP_NAME)" "$(VERSION)" "$(BUNDLE_DIR)" "$(PKG_PATH)" "$(DIST_DIR)" "$(ARTIFACT_SUFFIX)"
 
 dist: pkg dmg
-	cd "$(DIST_DIR)" && shasum -a 256 "$(APP_NAME)-$(VERSION).pkg" "$(APP_NAME)-$(VERSION).dmg" > SHA256SUMS.txt
+	cd "$(DIST_DIR)" && shasum -a 256 "$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).pkg" "$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).dmg" > "SHA256SUMS$(ARTIFACT_SUFFIX).txt"
 	@echo "📦 Release artifacts ready in $(DIST_DIR)/:"
 	@ls -lh "$(DIST_DIR)"
 

@@ -1,44 +1,129 @@
-name: CI
+name: CI & Release
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump override (auto follows Conventional Commits)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  prepare-release:
+    name: Bump Version & Generate Changelog
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):')
+
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+      release_sha: ${{ steps.push_version.outputs.release_sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bump version and build commit changelog
+        id: bump
+        run: |
+          BUMP_MODE="${{ inputs.bump || 'auto' }}"
+          python3 scripts/ci/bump_version_and_notes.py \
+            --bump "${BUMP_MODE}" \
+            --notes-out RELEASE_NOTES.md \
+            --repo "${{ github.repository }}"
+
+      - name: Commit bumped version and push tag
+        id: push_version
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add Cargo.toml macos/Resources/Info.plist macos/Resources/PreferencesInfo.plist
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+          if ! git rev-parse "${TAG}" >/dev/null 2>&1; then
+            git tag -a "${TAG}" -m "Release ${TAG}"
+            git push origin "${TAG}"
+          fi
+
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+          retention-days: 7
+
   build-macos:
-    name: Test & Build macOS (arm64)
+    name: Build macOS (${{ matrix.label }})
+    needs: prepare-release
     runs-on: macos-26
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            label: Apple Silicon arm64
+            rust_target: aarch64-apple-darwin
+            run_tests: true
+          - arch: x86_64
+            label: Intel x86_64
+            rust_target: x86_64-apple-darwin
+            run_tests: false
 
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "13.0"
 
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged release commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.release_sha }}
 
-      - name: Setup Rust toolchain
+      - name: Setup Rust toolchain (${{ matrix.rust_target }})
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.rust_target }}
 
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@v4
         with:
           path: macos/.build
-          key: ${{ runner.os }}-swiftpm-${{ hashFiles('macos/Package.swift', 'macos/Sources/**/*.swift', 'macos/Sources/**/*.h') }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-swiftpm-${{ hashFiles('macos/Package.swift', 'macos/Sources/**/*.swift', 'macos/Sources/**/*.h') }}
           restore-keys: |
-            ${{ runner.os }}-swiftpm-
+            ${{ runner.os }}-${{ matrix.arch }}-swiftpm-
 
       - name: Print toolchain info
         run: |
@@ -48,24 +133,81 @@ jobs:
           xcodebuild -version
 
       - name: Run Rust workspace tests
+        if: matrix.run_tests
         run: cargo test --release --workspace
 
-      - name: Build Keyling.app, .pkg, and .dmg
-        run: make dist
-
-      - name: Verify bundle signature and checksums
+      - name: Build Keyling.app, .pkg, and .dmg (${{ matrix.arch }})
         run: |
+          make dist \
+            ARCH=${{ matrix.arch }} \
+            VERSION=${{ needs.prepare-release.outputs.version }} \
+            ARTIFACT_SUFFIX=-${{ matrix.arch }}
+
+      - name: Verify architecture and code signature
+        run: |
+          ACTUAL_ARCH="$(lipo -archs build/Keyling.app/Contents/MacOS/Keyling)"
+          echo "Keyling binary arch: ${ACTUAL_ARCH}"
+          test "${ACTUAL_ARCH}" = "${{ matrix.arch }}"
+          PREFS_ARCH="$(lipo -archs build/Keyling.app/Contents/Helpers/KeylingPreferences.app/Contents/MacOS/KeylingPreferences)"
+          echo "KeylingPreferences binary arch: ${PREFS_ARCH}"
+          test "${PREFS_ARCH}" = "${{ matrix.arch }}"
           codesign --verify --deep --strict build/Keyling.app
           ls -lh dist/
-          cat dist/SHA256SUMS.txt
 
-      - name: Upload macOS build artifacts
+      - name: Upload macOS ${{ matrix.arch }} installers
         uses: actions/upload-artifact@v4
         with:
-          name: Keyling-macOS-${{ github.sha }}
+          name: keyling-macos-${{ matrix.arch }}
           path: |
-            dist/*.pkg
-            dist/*.dmg
-            dist/SHA256SUMS.txt
+            dist/Keyling-${{ needs.prepare-release.outputs.version }}-${{ matrix.arch }}.pkg
+            dist/Keyling-${{ needs.prepare-release.outputs.version }}-${{ matrix.arch }}.dmg
           retention-days: 14
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - prepare-release
+      - build-macos
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
+      - name: Download Apple Silicon (arm64) installers
+        uses: actions/download-artifact@v4
+        with:
+          name: keyling-macos-arm64
+          path: release_assets
+
+      - name: Download Intel (x86_64) installers
+        uses: actions/download-artifact@v4
+        with:
+          name: keyling-macos-x86_64
+          path: release_assets
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release_assets
+          sha256sum *.pkg *.dmg > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release_assets/* --clobber --repo "${{ github.repository }}"
+            gh release edit "${TAG}" --title "Keyling ${TAG}" --notes-file RELEASE_NOTES.md --repo "${{ github.repository }}"
+          else
+            gh release create "${TAG}" release_assets/* \
+              --repo "${{ github.repository }}" \
+              --title "Keyling ${TAG}" \
+              --notes-file RELEASE_NOTES.md
+          fi

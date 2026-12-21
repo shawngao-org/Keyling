@@ -6,10 +6,11 @@ VERSION="${2:?missing VERSION}"
 BUNDLE_DIR="${3:?missing BUNDLE_DIR}"
 PKG_PATH="${4:?missing PKG_PATH}"
 DIST_DIR="${5:?missing DIST_DIR}"
+ARTIFACT_SUFFIX="${6:-}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 
 STAGING_DIR="build/dmg_staging"
-OUT_DMG="$DIST_DIR/${APP_NAME}-${VERSION}.dmg"
+OUT_DMG="$DIST_DIR/${APP_NAME}-${VERSION}${ARTIFACT_SUFFIX}.dmg"
 
 if [ ! -d "$BUNDLE_DIR" ]; then
     echo "❌ App bundle not found at $BUNDLE_DIR (run 'make bundle' first)" >&2

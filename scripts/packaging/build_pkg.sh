@@ -5,6 +5,7 @@ APP_NAME="${1:?missing APP_NAME}"
 VERSION="${2:?missing VERSION}"
 BUNDLE_DIR="${3:?missing BUNDLE_DIR}"
 DIST_DIR="${4:?missing DIST_DIR}"
+ARTIFACT_SUFFIX="${5:-}"
 INSTALLER_IDENTITY="${INSTALLER_IDENTITY:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -13,7 +14,7 @@ PAYLOAD_ROOT="$WORK_DIR/root"
 COMP_PLIST="$WORK_DIR/component.plist"
 COMP_PKG="$WORK_DIR/${APP_NAME}-component.pkg"
 DIST_XML="$WORK_DIR/distribution.xml"
-OUT_PKG="$DIST_DIR/${APP_NAME}-${VERSION}.pkg"
+OUT_PKG="$DIST_DIR/${APP_NAME}-${VERSION}${ARTIFACT_SUFFIX}.pkg"
 
 if [ ! -d "$BUNDLE_DIR" ]; then
     echo "❌ App bundle not found at $BUNDLE_DIR (run 'make bundle' first)" >&2
