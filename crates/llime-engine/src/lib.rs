@@ -4,6 +4,7 @@ pub mod engine;
 pub mod ipa;
 pub mod lexicon;
 pub mod pinyin;
+pub mod quick_input;
 pub mod shuangpin;
 pub mod stroke;
 
@@ -16,6 +17,10 @@ pub use lexicon::{
     BilingualInfo, GboardDictEntry, LexiconEntry, StaticLexicon,
 };
 pub use pinyin::{expand_fuzzy_syllable, segment_pinyin, FuzzyPinyinConfig};
+pub use quick_input::{
+    lookup_chinese_quick_inputs, lookup_latin_quick_inputs, LocalDateTime, QuickBadge,
+    QuickInputItem, QuickKind, QuickLocale,
+};
 pub use shuangpin::{
     decode_shuangpin_paths, format_shuangpin_preedit_with_cursor, PinyinScheme, ShuangpinStep,
 };

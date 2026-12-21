@@ -4,6 +4,9 @@ use crate::pinyin::{
     expand_fuzzy_syllable, generate_typo_variants, is_valid_syllable, segment_pinyin,
     FuzzyPinyinConfig,
 };
+use crate::quick_input::{
+    lookup_chinese_quick_inputs, lookup_latin_quick_inputs, QuickBadge,
+};
 use crate::shuangpin::{
     decode_shuangpin_paths, format_shuangpin_preedit_with_cursor, PinyinScheme,
 };
@@ -20,6 +23,7 @@ pub enum CandidateKind {
     UserCoined,
     Emoji,
     Stroke,
+    QuickInput(QuickBadge),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -296,6 +300,30 @@ impl LanguageEngine {
         now_secs: u64,
         limit: usize,
     ) -> Vec<Candidate> {
+        self.query_chinese_with_context(
+            raw_input,
+            scheme,
+            jianpin_enabled,
+            fuzzy,
+            prev_committed,
+            None,
+            now_secs,
+            limit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_chinese_with_context(
+        &self,
+        raw_input: &str,
+        scheme: PinyinScheme,
+        jianpin_enabled: bool,
+        fuzzy: &FuzzyPinyinConfig,
+        prev_committed: Option<&str>,
+        target_lang: Option<&str>,
+        now_secs: u64,
+        limit: usize,
+    ) -> Vec<Candidate> {
         let cleaned = raw_input.trim().to_ascii_lowercase();
         if cleaned.is_empty() || limit == 0 {
             return Vec::new();
@@ -334,6 +362,7 @@ impl LanguageEngine {
                 jianpin_enabled,
                 fuzzy,
                 prev_committed,
+                target_lang,
                 now_secs,
                 limit,
             );
@@ -671,14 +700,45 @@ impl LanguageEngine {
             }
         }
 
-        // 7. Contextual Emoji candidates (inline after #1 Chinese word, or at #1 for `emoji`/`biaoqing`)
+        // 7. Quick Inputs (date/time/datetime/weekday/timestamp in Chinese + active target language / locale codes)
         drop(insert_cand);
-        let explicit_emoji = joined == "emoji" || joined == "biaoqing";
         let top_zh_word = scored
             .values()
-            .filter(|c| c.kind != CandidateKind::English && c.kind != CandidateKind::Emoji)
+            .filter(|c| {
+                !matches!(
+                    c.kind,
+                    CandidateKind::English | CandidateKind::Emoji | CandidateKind::QuickInput(_)
+                )
+            })
             .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
             .map(|c| (c.text.clone(), c.score));
+
+        let quick_items = lookup_chinese_quick_inputs(
+            &joined,
+            top_zh_word.as_ref().map(|(w, _)| w.as_str()),
+            target_lang,
+            now_secs,
+        );
+        if !quick_items.is_empty() {
+            let top_s = top_zh_word.as_ref().map(|(_, s)| *s).unwrap_or(32.0);
+            for (idx, item) in quick_items.into_iter().enumerate() {
+                let score = if item.top_priority {
+                    top_s.max(40.0) + 14.0 - (idx as f64) * 0.12
+                } else {
+                    top_s - 0.15 - (idx as f64) * 0.08
+                };
+                scored.entry(item.text.clone()).or_insert(Candidate {
+                    text: item.text,
+                    pinyin: joined.clone(),
+                    score,
+                    kind: CandidateKind::QuickInput(item.badge),
+                    bilingual: None,
+                });
+            }
+        }
+
+        // 8. Contextual Emoji candidates (inline after #1 Chinese word, or at #1 for `emoji`/`biaoqing`)
+        let explicit_emoji = joined == "emoji" || joined == "biaoqing";
         let emoji_limit = if explicit_emoji { 12 } else { 3 };
         let emojis = self.emoji.lookup_chinese(
             &joined,
@@ -735,6 +795,7 @@ impl LanguageEngine {
         jianpin_enabled: bool,
         fuzzy: &FuzzyPinyinConfig,
         prev_committed: Option<&str>,
+        target_lang: Option<&str>,
         now_secs: u64,
         limit: usize,
     ) -> Vec<Candidate> {
@@ -898,13 +959,43 @@ impl LanguageEngine {
             insert_cand(sent);
         }
 
-        // Contextual Emoji candidates in Shuangpin mode (matched via #1 decoded Chinese word!)
+        // Quick Inputs & Contextual Emoji candidates in Shuangpin mode (matched via raw shortcut OR #1 decoded Chinese word!)
         drop(insert_cand);
         let top_zh_word = scored
             .values()
-            .filter(|c| c.kind != CandidateKind::English && c.kind != CandidateKind::Emoji)
+            .filter(|c| {
+                !matches!(
+                    c.kind,
+                    CandidateKind::English | CandidateKind::Emoji | CandidateKind::QuickInput(_)
+                )
+            })
             .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
             .map(|c| (c.text.clone(), c.score));
+
+        let quick_items = lookup_chinese_quick_inputs(
+            joined,
+            top_zh_word.as_ref().map(|(w, _)| w.as_str()),
+            target_lang,
+            now_secs,
+        );
+        if !quick_items.is_empty() {
+            let top_s = top_zh_word.as_ref().map(|(_, s)| *s).unwrap_or(32.0);
+            for (idx, item) in quick_items.into_iter().enumerate() {
+                let score = if item.top_priority {
+                    top_s.max(40.0) + 14.0 - (idx as f64) * 0.12
+                } else {
+                    top_s - 0.15 - (idx as f64) * 0.08
+                };
+                scored.entry(item.text.clone()).or_insert(Candidate {
+                    text: item.text,
+                    pinyin: joined.to_string(),
+                    score,
+                    kind: CandidateKind::QuickInput(item.badge),
+                    bilingual: None,
+                });
+            }
+        }
+
         if let Some((ref tw, top_s)) = top_zh_word {
             let emojis = self.emoji.lookup_chinese(joined, Some(tw.as_str()), 3);
             for (idx, em) in emojis.into_iter().enumerate() {
@@ -1294,9 +1385,38 @@ impl LanguageEngine {
 
     /// Query English completions + whole-sentence composition + typo tolerance + capitalization preservation.
     pub fn query_english(&self, raw_input: &str, now_secs: u64, limit: usize) -> Vec<Candidate> {
+        self.query_english_with_target(raw_input, None, now_secs, limit)
+    }
+
+    pub fn query_english_with_target(
+        &self,
+        raw_input: &str,
+        target_lang: Option<&str>,
+        now_secs: u64,
+        limit: usize,
+    ) -> Vec<Candidate> {
         let trimmed = raw_input.trim();
         if trimmed.is_empty() || limit == 0 {
             return Vec::new();
+        }
+
+        // Explicit colon quick-input commands (`:date`, `:date ja`, `:time-de`, `:datetime-fr`, `:timestamp`, `:iso`)
+        if trimmed.starts_with(':') {
+            let quick = lookup_latin_quick_inputs(trimmed, target_lang, now_secs);
+            if !quick.is_empty() {
+                return quick
+                    .into_iter()
+                    .take(limit)
+                    .enumerate()
+                    .map(|(idx, item)| Candidate {
+                        text: item.text,
+                        pinyin: trimmed.to_ascii_lowercase(),
+                        score: 70.0 - (idx as f64) * 0.2,
+                        kind: CandidateKind::QuickInput(item.badge),
+                        bilingual: None,
+                    })
+                    .collect();
+            }
         }
 
         // Explicit `:keyword` or `emoji` lookup in English mode (e.g. `:fire` -> 🔥, `:smile` -> 😄)
@@ -1344,7 +1464,7 @@ impl LanguageEngine {
             let prefix_with_space = &raw_input[..=last_space];
             let trailing = &raw_input[last_space + 1..];
             if !trailing.is_empty() && trailing.chars().any(|c| c.is_ascii_alphabetic()) {
-                let word_cands = self.query_english_single_word(trailing, now_secs, limit);
+                let word_cands = self.query_english_single_word(trailing, None, now_secs, limit);
                 let mut seen = HashSet::new();
                 seen.insert(trimmed.to_string());
                 for wc in word_cands {
@@ -1369,13 +1489,14 @@ impl LanguageEngine {
             return out;
         }
 
-        self.query_english_single_word(trimmed, now_secs, limit)
+        self.query_english_single_word(trimmed, target_lang, now_secs, limit)
     }
 
     /// Single-word English completion, typo correction & capitalization mirroring.
     fn query_english_single_word(
         &self,
         trimmed: &str,
+        target_lang: Option<&str>,
         now_secs: u64,
         limit: usize,
     ) -> Vec<Candidate> {
@@ -1493,11 +1614,28 @@ impl LanguageEngine {
             );
         }
 
-        // 4. Contextual Emoji suggestions matching the English word (e.g. `coffee` -> ☕, `fire` -> 🔥)
+        // 4. Multilingual Quick Inputs (`date`, `time`, `datetime`, `week`, `hiduke`, `naljja`, `datum`, `fecha`, `heure`, `segodnya`, ...)
         let top_en_score = scored
             .values()
             .map(|c| c.score)
             .fold(28.0f64, f64::max);
+        let quick = lookup_latin_quick_inputs(&cleaned, target_lang, now_secs);
+        for (idx, item) in quick.into_iter().enumerate() {
+            let score = if item.top_priority {
+                top_en_score + 12.0 - (idx as f64) * 0.15
+            } else {
+                top_en_score - 0.15 - (idx as f64) * 0.08
+            };
+            scored.entry(item.text.clone()).or_insert(Candidate {
+                text: item.text,
+                pinyin: cleaned.clone(),
+                score,
+                kind: CandidateKind::QuickInput(item.badge),
+                bilingual: None,
+            });
+        }
+
+        // 5. Contextual Emoji suggestions matching the English word (e.g. `coffee` -> ☕, `fire` -> 🔥)
         for (idx, em) in self.emoji.lookup_english(&cleaned, false, 2).into_iter().enumerate() {
             scored.entry(em.to_string()).or_insert(Candidate {
                 text: em.to_string(),
