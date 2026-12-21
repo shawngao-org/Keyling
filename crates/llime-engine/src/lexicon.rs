@@ -588,6 +588,38 @@ fn read_text_or_gz(path: &Path) -> Option<String> {
 
 /// Parse CC-CEDICT (`trad simp [pinyin] /def1/def2/.../`) into concise ZH<->EN maps
 /// AND tone-marked Chinese Pinyin readings (`zh_to_pinyin` + polyphone disambiguation map).
+fn is_cedict_meta_gloss(d: &str) -> bool {
+    let lower = d.to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("cl:")
+        || lower.starts_with("surname ")
+        || lower.starts_with("taiwan pr.")
+        || lower.starts_with("also pr.")
+        || lower.starts_with("prc pr.")
+        || lower.starts_with("beijing pr.")
+        || lower.starts_with("pr. ")
+        || lower.starts_with("variant of ")
+        || lower.starts_with("old variant of ")
+        || lower.starts_with("erhua variant of ")
+        || lower.starts_with("archaic variant of ")
+        || lower.starts_with("japanese variant of ")
+        || lower.starts_with("korean variant of ")
+        || lower.starts_with("see ")
+        || lower.starts_with("see also ")
+        || lower.starts_with("same as ")
+        || lower.starts_with("used in ")
+        || lower.starts_with("also written ")
+        || lower.starts_with("abbr. for ")
+        || lower.starts_with("abbr. to ")
+        || lower.starts_with("short for ")
+}
+
+fn contains_cjk_or_pinyin_ref(s: &str) -> bool {
+    s.contains('[')
+        || s.contains(']')
+        || s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+}
+
 fn parse_cedict_into(
     content: &str,
     zh_to_en: &mut HashMap<String, BilingualInfo>,
@@ -595,6 +627,8 @@ fn parse_cedict_into(
     zh_to_pinyin: &mut HashMap<String, String>,
     cedict_readings: &mut HashMap<(String, String), String>,
 ) {
+    let mut proper_only_keys: HashSet<String> = HashSet::new();
+
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -659,21 +693,19 @@ fn parse_cedict_into(
         let mut translations: Vec<String> = Vec::new();
         for def in defs_raw.split('/') {
             let d = def.trim();
-            if d.is_empty()
-                || d.starts_with("CL:")
-                || d.starts_with("variant of ")
-                || d.starts_with("old variant of ")
-                || d.starts_with("see ")
-                || d.starts_with("surname ")
-                || d.starts_with("abbr. for ")
-            {
+            if is_cedict_meta_gloss(d) {
                 continue;
             }
             // Strip parenthetical qualifiers & clean dictionary-style leading "to " on simple verbs
             let cleaned = strip_parentheticals(d);
             for sub in cleaned.split(';') {
                 let s = clean_cedict_gloss(sub.trim());
-                if !s.is_empty() && s.len() <= 36 && !translations.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
+                if !s.is_empty()
+                    && s.len() <= 36
+                    && !is_cedict_meta_gloss(&s)
+                    && !contains_cjk_or_pinyin_ref(&s)
+                    && !translations.iter().any(|x| x.eq_ignore_ascii_case(&s))
+                {
                     translations.push(s);
                     if translations.len() >= 4 {
                         break;
@@ -696,7 +728,17 @@ fn parse_cedict_into(
             meaning,
             example: String::new(),
         };
-        zh_to_en.entry(simp.to_string()).or_insert_with(|| bi.clone());
+        if is_capitalized_proper {
+            if !zh_to_en.contains_key(simp) {
+                zh_to_en.insert(simp.to_string(), bi.clone());
+                proper_only_keys.insert(simp.to_string());
+            }
+        } else if proper_only_keys.remove(simp) {
+            // Common-word reading supersedes earlier surname/dynasty proper-noun entry (e.g. 应, 周, 陈, 王)
+            zh_to_en.insert(simp.to_string(), bi.clone());
+        } else {
+            zh_to_en.entry(simp.to_string()).or_insert_with(|| bi.clone());
+        }
         if let Some(first_en) = translations.first() {
             let key = first_en.to_ascii_lowercase();
             if key.len() <= 24 && !key.contains(' ') {

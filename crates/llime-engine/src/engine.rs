@@ -487,6 +487,7 @@ impl LanguageEngine {
         }
 
         // 4. Syllable segmentation -> Mixed Jianpin, Fuzzy Pinyin, Viterbi N-gram, and Prefix Words
+        let has_exact_zh_word = !self.lexicon.pinyin_dat.exact_match(&joined).is_empty();
         let paths = segment_pinyin(&cleaned, 4);
         let min_path_len = paths.iter().map(|p| p.len()).min().unwrap_or(1);
 
@@ -523,8 +524,15 @@ impl LanguageEngine {
                 }
             }
 
-            // Tier 5a: Direct multi-syllable fuzzy expansion (~25..32, strictly below exact 42+ and high-freq exact sentences)
+            // Tier 5a: Direct multi-syllable fuzzy expansion
+            // Keep candidates tightly relevant to actual input:
+            // - When exact dictionary matches already exist (e.g. `zengjin` -> `增进`), allow at most 1 single
+            //   fuzzy rule (`p <= 0.65`) so 2-3x compound mutations like `zengjin` -> `震惊`/`正经` never pollute Page 1!
+            // - When no exact match exists (e.g. `zongguo` -> `中国`), allow up to 2 rules (`p <= 1.15`).
             if fuzzy.enabled && !path.is_empty() && path.len() <= 4 && split_penalty == 0.0 {
+                let max_fuzzy_pen = if has_exact_zh_word { 0.65 } else { 1.15 };
+                let fuzzy_tier_base = if has_exact_zh_word { 22.0 } else { 24.5 };
+                let fuzzy_pen_scale = if has_exact_zh_word { 5.0 } else { 3.2 };
                 let mut fuzzy_keys: Vec<(String, f64)> = vec![(String::new(), 0.0)];
                 for syl in path {
                     let expanded = expand_fuzzy_syllable(syl, fuzzy);
@@ -532,14 +540,14 @@ impl LanguageEngine {
                     for (acc, acc_pen) in &fuzzy_keys {
                         for (v, v_pen) in &expanded {
                             let p = acc_pen + v_pen;
-                            if p <= 1.8 {
+                            if p <= max_fuzzy_pen {
                                 next_keys.push((format!("{}{}", acc, v), p));
                             }
-                            if next_keys.len() >= 24 {
+                            if next_keys.len() >= 16 {
                                 break;
                             }
                         }
-                        if next_keys.len() >= 24 {
+                        if next_keys.len() >= 16 {
                             break;
                         }
                     }
@@ -549,14 +557,14 @@ impl LanguageEngine {
                     if pen == 0.0 && fk == joined {
                         continue;
                     }
-                    for &id in self.lexicon.pinyin_dat.exact_match(&fk).iter().take(12) {
+                    for &id in self.lexicon.pinyin_dat.exact_match(&fk).iter().take(8) {
                         let e = &self.lexicon.entries[id as usize];
-                        let base = (e.freq as f64 + 1.0).ln() * 0.72;
-                        let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.6;
-                        let score = 24.5
+                        let base = (e.freq as f64 + 1.0).ln() * 0.68;
+                        let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.55;
+                        let score = fuzzy_tier_base
                             + base
                             + multi_char_bonus
-                            - pen * 2.5
+                            - pen * fuzzy_pen_scale
                             + self.overlay.dynamic_boost(&e.word, now_secs)
                             + self.bigram_bonus(prev_committed, &e.word);
                         insert_cand(Candidate {
@@ -1224,7 +1232,7 @@ impl LanguageEngine {
                         let mut next_v = Vec::new();
                         for (a, ap) in &variants {
                             for (b, bp) in &exp {
-                                if ap + bp <= 1.2 {
+                                if ap + bp <= 0.65 {
                                     next_v.push((format!("{}{}", a, b), ap + bp));
                                 }
                             }
@@ -1593,7 +1601,7 @@ impl LanguageEngine {
                     .map(|b| b.source_word.clone())
                     .unwrap_or_else(|| en_key.clone());
                 let display = apply_case(&base_word);
-                let exact_bonus = if en_key == cleaned { 10.0 } else { 0.0 };
+                let exact_bonus = if en_key == cleaned { 16.0 } else { 0.0 };
                 let extra_len = en_key.len().saturating_sub(key.len()) as f64;
                 let freq = freqs
                     .first()
@@ -1602,7 +1610,7 @@ impl LanguageEngine {
                 let score = 20.0
                     + exact_bonus
                     + freq
-                    - extra_len * 0.45
+                    - extra_len * 0.85
                     - penalty
                     + self.overlay.dynamic_boost(&display, now_secs);
                 scored
@@ -1625,13 +1633,20 @@ impl LanguageEngine {
         // 1. Exact & prefix English matches
         add(&mut scored, &cleaned, 0.0);
 
-        // 2. Typo tolerance when exact word isn't present (transposition / QWERTY neighbor / single missing/extra letter)
-        if !scored.keys().any(|k| k.eq_ignore_ascii_case(&cleaned)) && cleaned.len() >= 3 {
+        // 2. Typo tolerance ONLY when input looks like a genuine typo rather than a valid prefix of real words!
+        //    Prevents mid-word prefixes (e.g. `dev` -> `develop`/`device`, `eng` -> `english`/`engine`)
+        //    from being polluted by unrelated 1-letter substitutions (`den`, `dew`, `egg`).
+        let has_exact_en = scored.keys().any(|k| k.eq_ignore_ascii_case(&cleaned));
+        let prefix_count = scored.len();
+        let run_typo = !has_exact_en
+            && ((prefix_count == 0 && cleaned.len() >= 3)
+                || (prefix_count <= 2 && cleaned.len() >= 4));
+        if run_typo {
             for (variant, pen) in generate_typo_variants(&cleaned, 32) {
                 if let Some(freqs) = self.lexicon.english_dat.exact_match(&variant).first() {
                     let bi = self.lexicon.en_to_zh.get(&variant).cloned();
                     let display = apply_case(&variant);
-                    let score = 22.0 + (*freqs as f64 + 1.0).ln() - pen * 2.5
+                    let score = 19.5 + (*freqs as f64 + 1.0).ln() - pen * 3.5
                         + self.overlay.dynamic_boost(&display, now_secs);
                     scored
                         .entry(display.clone())
@@ -2107,6 +2122,54 @@ mod tests {
             "中国",
             "expected 中国 as #1 for zongguo, got {:?}",
             zg_fuzzy.iter().map(|c| (&c.text, c.score)).collect::<Vec<_>>()
+        );
+
+        // Regression: CC-CEDICT metadata glosses (e.g. `Taiwan pr. [Ying4]`, `also pr. [...]`)
+        // and surname-only proper entries MUST NOT hijack common characters like 应 / 周 / 和 / 马!
+        let ying_bi = engine
+            .lookup_bilingual("应", "zh-CN", "en")
+            .expect("应 should have English translation");
+        assert!(
+            ying_bi.translations.iter().any(|t| t == "should" || t == "agree" || t == "ought to"),
+            "expected semantic translation for 应, got {:?}",
+            ying_bi.translations
+        );
+        assert!(
+            !ying_bi.translations.iter().any(|t| t.contains("Taiwan pr.") || t.contains('[')),
+            "metadata gloss leaked into 应: {:?}",
+            ying_bi.translations
+        );
+        let ma_bi = engine.lookup_bilingual("马", "zh-CN", "en").expect("马 translation");
+        assert!(ma_bi.translations.iter().any(|t| t == "horse"));
+        let he_bi = engine.lookup_bilingual("和", "zh-CN", "en").expect("和 translation");
+        assert!(he_bi.translations.iter().any(|t| t == "and" || t == "with"));
+
+        // Regression: `zengjin` has exact matches (`增进`/`赠金`), so distant 2-3x compound fuzzy mutations
+        // like `震惊` (zhen jing: z->zh + eng->en + in->ing) or `正经` (zheng jing: z->zh + in->ing) MUST NOT pollute Page 1!
+        let zj = engine.query_chinese("zengjin", &fuzzy, None, 1_000, 10);
+        assert_eq!(zj[0].text, "增进");
+        assert!(
+            !zj.iter().take(6).any(|c| c.text == "震惊" || c.text == "正经" || c.text == "政经"),
+            "distant multi-mutation fuzzy words should not pollute zengjin Page 1, got {:?}",
+            zj.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+        );
+
+        // Regression: English prefix `dev` should suggest real `dev...` words, NOT unrelated 1-letter typo substitutions
+        let en_dev = engine.query_english("dev", 1_000, 8);
+        assert!(
+            en_dev
+                .iter()
+                .filter(|c| c.kind == CandidateKind::English)
+                .all(|c| c.text.to_ascii_lowercase().starts_with("dev")),
+            "valid English prefix `dev` should not be polluted by typo substitutions, got {:?}",
+            en_dev.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        // Genuine English typo `wrold` still corrects to `world`
+        let en_typo = engine.query_english("wrold", 1_000, 6);
+        assert!(
+            en_typo.iter().any(|c| c.text.eq_ignore_ascii_case("world")),
+            "genuine English typo `wrold` should still suggest `world`, got {:?}",
+            en_typo.iter().map(|c| &c.text).collect::<Vec<_>>()
         );
 
         // Mixed Full + Jianpin (简全混拼): zgren -> 中国人, xuexiyy -> 学习英语, jttq -> 今天天气, nih -> 你好, wsm -> 为什么, bzd -> 不知道
