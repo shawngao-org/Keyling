@@ -136,7 +136,7 @@ jobs:
         if: matrix.run_tests
         run: cargo test --release --workspace
 
-      - name: Build Keyling.app, .pkg, and .dmg (${{ matrix.arch }})
+      - name: Build Keyling.app and .pkg (${{ matrix.arch }})
         run: |
           make dist \
             ARCH=${{ matrix.arch }} \
@@ -154,13 +154,12 @@ jobs:
           codesign --verify --deep --strict build/Keyling.app
           ls -lh dist/
 
-      - name: Upload macOS ${{ matrix.arch }} installers
+      - name: Upload macOS ${{ matrix.arch }} installer
         uses: actions/upload-artifact@v4
         with:
           name: keyling-macos-${{ matrix.arch }}
           path: |
             dist/Keyling-${{ needs.prepare-release.outputs.version }}-${{ matrix.arch }}.pkg
-            dist/Keyling-${{ needs.prepare-release.outputs.version }}-${{ matrix.arch }}.dmg
           retention-days: 14
           if-no-files-found: error
 
@@ -193,7 +192,7 @@ jobs:
       - name: Generate unified SHA256SUMS.txt
         run: |
           cd release_assets
-          sha256sum *.pkg *.dmg > SHA256SUMS.txt
+          sha256sum *.pkg > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 

@@ -12,7 +12,6 @@ ARTIFACT_SUFFIX ?=
 BUNDLE_DIR := build/$(APP_NAME).app
 DIST_DIR := dist
 PKG_PATH := $(DIST_DIR)/$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).pkg
-DMG_PATH := $(DIST_DIR)/$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).dmg
 INSTALL_DIR := $(HOME)/Library/Input Methods/$(APP_NAME).app
 
 # Optional signing identities for release distribution:
@@ -20,7 +19,7 @@ INSTALL_DIR := $(HOME)/Library/Input Methods/$(APP_NAME).app
 SIGN_IDENTITY ?= -
 INSTALLER_IDENTITY ?=
 
-.PHONY: all rust-test rust-release swift-build icons bundle pkg dmg dist install uninstall clean
+.PHONY: all rust-test rust-release swift-build icons bundle pkg dist install uninstall clean
 
 all: bundle
 
@@ -70,12 +69,8 @@ pkg: bundle
 	chmod +x scripts/packaging/build_pkg.sh
 	INSTALLER_IDENTITY="$(INSTALLER_IDENTITY)" scripts/packaging/build_pkg.sh "$(APP_NAME)" "$(VERSION)" "$(BUNDLE_DIR)" "$(DIST_DIR)" "$(ARTIFACT_SUFFIX)"
 
-dmg: pkg
-	chmod +x scripts/packaging/build_dmg.sh
-	SIGN_IDENTITY="$(SIGN_IDENTITY)" scripts/packaging/build_dmg.sh "$(APP_NAME)" "$(VERSION)" "$(BUNDLE_DIR)" "$(PKG_PATH)" "$(DIST_DIR)" "$(ARTIFACT_SUFFIX)"
-
-dist: pkg dmg
-	cd "$(DIST_DIR)" && shasum -a 256 "$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).pkg" "$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).dmg" > "SHA256SUMS$(ARTIFACT_SUFFIX).txt"
+dist: pkg
+	cd "$(DIST_DIR)" && shasum -a 256 "$(APP_NAME)-$(VERSION)$(ARTIFACT_SUFFIX).pkg" > "SHA256SUMS$(ARTIFACT_SUFFIX).txt"
 	@echo "📦 Release artifacts ready in $(DIST_DIR)/:"
 	@ls -lh "$(DIST_DIR)"
 

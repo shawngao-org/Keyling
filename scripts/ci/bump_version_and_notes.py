@@ -202,10 +202,10 @@ def build_release_notes(
         [
             "### Downloads",
             "",
-            "| Architecture | Installer (`.pkg`, recommended) | Disk Image (`.dmg`) |",
-            "| --- | --- | --- |",
-            f"| Apple Silicon (`arm64`, M1/M2/M3/M4) | `Keyling-{new_version}-arm64.pkg` | `Keyling-{new_version}-arm64.dmg` |",
-            f"| Intel (`x86_64`) | `Keyling-{new_version}-x86_64.pkg` | `Keyling-{new_version}-x86_64.dmg` |",
+            "| Architecture | Installer (`.pkg`) |",
+            "| --- | --- |",
+            f"| Apple Silicon (`arm64`, M1/M2/M3/M4) | `Keyling-{new_version}-arm64.pkg` |",
+            f"| Intel (`x86_64`) | `Keyling-{new_version}-x86_64.pkg` |",
             "",
             "Checksums are provided in `SHA256SUMS.txt`.",
         ]

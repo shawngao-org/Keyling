@@ -24,10 +24,7 @@ Keyling 是一个面向语言学习场景的输入法，目前支持 **macOS 13+
 
 ### 方式一：安装包（推荐）
 
-从 Releases 下载 `Keyling-<version>.pkg` 或 `Keyling-<version>.dmg`：
-
-- **`.pkg`**：双击按提示安装到 `/Library/Input Methods/Keyling.app`，安装脚本会自动注册并启用输入法，无需注销。
-- **`.dmg`**：挂载后可直接双击内置的 `Install Keyling.pkg`，或手动将 `Keyling.app` 拖入 `Input Methods` 快捷方式目录。
+从 Releases 下载对应架构的 `Keyling-<version>-arm64.pkg`（Apple Silicon）或 `Keyling-<version>-x86_64.pkg`（Intel），双击按提示安装到 `/Library/Input Methods/Keyling.app`，安装脚本会自动注册并启用输入法，无需注销。
 
 ### 方式二：从源码安装
 
@@ -258,7 +255,7 @@ Keyling.app (LSBackgroundOnly IMK Daemon)      KeylingPreferences.app (独立前
 | `crates/llime-ffi` | `extern "C"` JSON FFI 导出与内存释放接口，编译为 `libllime_ffi.a` |
 | `macos/Sources/CLlimeCore` | C 头文件 `include/llime_core.h`（SwiftPM 桥接模块） |
 | `macos/Sources/Keyling` | macOS IMK 控制器、候选面板、主题渲染器、Apple 离线翻译桥接、偏好设置与多语言层 |
-| `scripts/` | 图标生成脚本与 `.pkg` / `.dmg` 打包脚本 |
+| `scripts/` | 图标生成脚本与 `.pkg` 打包脚本 |
 
 ### 设计约束（修改代码前请留意）
 
@@ -281,8 +278,7 @@ make install
 
 # 构建分发安装包（输出到 dist/）
 make pkg          # dist/Keyling-<version>.pkg
-make dmg          # dist/Keyling-<version>.dmg
-make dist         # 同时生成 .pkg、.dmg 和 SHA256SUMS.txt
+make dist         # 生成 .pkg 与 SHA256SUMS.txt
 
 # 使用 Apple Developer ID 证书正式签名
 make dist VERSION=0.1.0 \

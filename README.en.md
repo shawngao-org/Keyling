@@ -22,12 +22,9 @@ While typing in Chinese or English, the candidate window shows live translations
 
 ## Installation
 
-### Prebuilt Installers
+### Prebuilt Installer
 
-Download `Keyling-<version>.pkg` or `Keyling-<version>.dmg` from Releases:
-
-- **`.pkg`**: Installs to `/Library/Input Methods/Keyling.app` and runs a `postinstall` script that registers and enables the input sources for the active GUI user without logging out.
-- **`.dmg`**: Contains `Install Keyling.pkg`, `Keyling.app`, and a symlink to `/Library/Input Methods` for manual installation.
+Download `Keyling-<version>-arm64.pkg` (Apple Silicon) or `Keyling-<version>-x86_64.pkg` (Intel) from Releases and run the installer. It installs to `/Library/Input Methods/Keyling.app` and runs a `postinstall` script that registers and enables the input sources for the active GUI user without logging out.
 
 ### From Source
 
@@ -253,7 +250,7 @@ Keyling.app (LSBackgroundOnly IMK Daemon)      KeylingPreferences.app (Standalon
 | `crates/llime-ffi` | C-ABI JSON bridge compiled into `libllime_ffi.a` |
 | `macos/Sources/CLlimeCore` | C header `include/llime_core.h` exposed to SwiftPM |
 | `macos/Sources/Keyling` | IMK controller, candidate panel, theme renderer, Apple Translation bridge, Preferences, L10n |
-| `scripts/` | Icon generator and `.pkg` / `.dmg` packaging scripts |
+| `scripts/` | Icon generator and `.pkg` packaging scripts |
 
 ### Implementation Notes
 
@@ -269,8 +266,7 @@ cargo test --release --workspace   # Run all Rust tests (including <10ms full-le
 make bundle                        # Build & sign build/Keyling.app
 make install                       # Build, install to ~/Library/Input Methods/Keyling.app, hot-register
 make pkg                           # Build dist/Keyling-<version>.pkg
-make dmg                           # Build dist/Keyling-<version>.dmg
-make dist                          # Build .pkg, .dmg, and dist/SHA256SUMS.txt
+make dist                          # Build .pkg and dist/SHA256SUMS.txt
 make clean                         # Remove build artifacts
 
 # Signed release build with Apple Developer IDs:
