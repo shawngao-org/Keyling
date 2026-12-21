@@ -61,7 +61,7 @@
 				<key>TISIconLabels</key>
 				<dict>
 					<key>Primary</key>
-					<string>K</string>
+					<string>文</string>
 				</dict>
 				<key>TISInputSourceID</key>
 				<string>com.keyling.inputmethod.Keyling.zh</string>
@@ -76,11 +76,11 @@
 				<key>tsInputModeIsVisibleKey</key>
 				<true/>
 				<key>tsInputModeMenuIconFileKey</key>
-				<string>MenuIcon.pdf</string>
+				<string>MenuIconZh.pdf</string>
 				<key>tsInputModePaletteIconFileKey</key>
-				<string>MenuIcon.pdf</string>
+				<string>MenuIconZh.pdf</string>
 				<key>tsInputModeAlternateMenuIconFileKey</key>
-				<string>MenuIcon.pdf</string>
+				<string>MenuIconZh.pdf</string>
 				<key>tsInputModePrimaryInScriptKey</key>
 				<true/>
 				<key>tsInputModeScriptKey</key>
@@ -91,7 +91,7 @@
 				<key>TISIconLabels</key>
 				<dict>
 					<key>Primary</key>
-					<string>K</string>
+					<string>EN</string>
 				</dict>
 				<key>TISInputSourceID</key>
 				<string>com.keyling.inputmethod.Keyling.en</string>
@@ -106,11 +106,11 @@
 				<key>tsInputModeIsVisibleKey</key>
 				<true/>
 				<key>tsInputModeMenuIconFileKey</key>
-				<string>MenuIcon.pdf</string>
+				<string>MenuIconEn.pdf</string>
 				<key>tsInputModePaletteIconFileKey</key>
-				<string>MenuIcon.pdf</string>
+				<string>MenuIconEn.pdf</string>
 				<key>tsInputModeAlternateMenuIconFileKey</key>
-				<string>MenuIcon.pdf</string>
+				<string>MenuIconEn.pdf</string>
 				<key>tsInputModePrimaryInScriptKey</key>
 				<false/>
 				<key>tsInputModeScriptKey</key>

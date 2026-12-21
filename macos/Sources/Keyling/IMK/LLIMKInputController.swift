@@ -317,6 +317,7 @@ final class LLIMKInputController: IMKInputController {
         case kVK_ANSI_Comma: keyName = ","
         case kVK_ANSI_LeftBracket: keyName = "["
         case kVK_ANSI_RightBracket: keyName = "]"
+        case kVK_ANSI_Grave: keyName = "`"
         default:
             let unmod = event.charactersIgnoringModifiers ?? rawChars
             keyName = unmod.isEmpty ? rawChars : unmod
@@ -382,6 +383,9 @@ final class LLIMKInputController: IMKInputController {
         if let theme = bridge.getActiveTheme() {
             panel.update(snapshot: resp.snapshot, theme: theme, client: sender, anchorMoved: didCommit)
         }
+
+        // Keep macOS top menu bar icon (MenuIconZh.pdf vs MenuIconEn.pdf) synchronized with in-session Shift/CapsLock toggles
+        syncSystemInputMode(mode: resp.snapshot.input_mode, client: sender)
 
         // If exact local dictionary missed a word/sentence, check Apple On-Device Offline Neural MT
         // for ANY installed (sourceLang -> targetLang) pair (~30ms offline on Apple Neural Engine)!
@@ -519,11 +523,23 @@ final class LLIMKInputController: IMKInputController {
         "zhineng_abc",
     ]
 
+    private func syncSystemInputMode(mode: String, client sender: Any?) {
+        let targetModeId = (mode == "english")
+            ? "com.keyling.inputmethod.Keyling.en"
+            : "com.keyling.inputmethod.Keyling.zh"
+        guard Self.lastSystemInputModeId != targetModeId else { return }
+        Self.lastSystemInputModeId = targetModeId
+        if let textInput = (sender ?? self.client() ?? self.lastClient) as? IMKTextInput {
+            textInput.selectMode(targetModeId)
+        }
+    }
+
     @objc func toggleInputModeMenu(_ sender: Any?) {
         os_log("Menu action: toggleInputModeMenu", log: Self.menuLog, type: .default)
         guard var cfg = bridge.getConfig() else { return }
         cfg.input_mode = (cfg.input_mode == "chinese") ? "english" : "chinese"
         bridge.updateConfig(cfg)
+        syncSystemInputMode(mode: cfg.input_mode, client: self.client() ?? self.lastClient)
         LlimeIPC.notifyExternalStateDidChange()
         NotificationCenter.default.post(name: .llimeConfigDidChange, object: nil)
     }

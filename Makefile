@@ -47,6 +47,8 @@ bundle: swift-build icons
 	cp "$$SWIFT_BIN" "$(BUNDLE_DIR)/Contents/MacOS/$(APP_NAME)"; \
 	cp macos/Resources/Info.plist "$(BUNDLE_DIR)/Contents/Info.plist"; \
 	cp macos/Resources/MenuIcon.pdf "$(BUNDLE_DIR)/Contents/Resources/MenuIcon.pdf"; \
+	cp macos/Resources/MenuIconZh.pdf "$(BUNDLE_DIR)/Contents/Resources/MenuIconZh.pdf"; \
+	cp macos/Resources/MenuIconEn.pdf "$(BUNDLE_DIR)/Contents/Resources/MenuIconEn.pdf"; \
 	if [ -f macos/Resources/AppIcon.icns ]; then cp macos/Resources/AppIcon.icns "$(BUNDLE_DIR)/Contents/Resources/AppIcon.icns"; fi; \
 	cp -R macos/Resources/en.lproj "$(BUNDLE_DIR)/Contents/Resources/en.lproj"; \
 	cp -R macos/Resources/zh-Hans.lproj "$(BUNDLE_DIR)/Contents/Resources/zh-Hans.lproj"; \

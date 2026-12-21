@@ -1,5 +1,6 @@
 #!/usr/bin/env swift
 import Cocoa
+import CoreText
 
 let fm = FileManager.default
 let resourcesDir = URL(fileURLWithPath: "macos/Resources", isDirectory: true)
@@ -141,41 +142,95 @@ guard proc.terminationStatus == 0 else {
 }
 try? fm.removeItem(at: iconsetURL)
 
-// 3. Render crisp transparent-background VECTOR PDF template icon (MenuIcon.pdf, 18x16pt)
-// Follows Squirrel/Rime's `rime.pdf` standard: transparent background + thin rounded border + solid "学" glyph,
-// so macOS Top Menu Bar, System Settings, AND CursorUIViewService's blue pill ALL render crisp monochrome white/black glyphs!
-let pdfURL = resourcesDir.appendingPathComponent("MenuIcon.pdf")
-var mediaBox = CGRect(x: 0, y: 0, width: 18, height: 16)
-guard let pdfCtx = CGContext(pdfURL as CFURL, mediaBox: &mediaBox, nil) else {
-    fputs("failed to create MenuIcon.pdf context\n", stderr)
-    exit(1)
+// 3. Render crisp transparent-background VECTOR PDF template icons for macOS Menu Bar
+//    - MenuIcon.pdf   (20x16pt): Parent bundle icon (Keyling capsule "K")
+//    - MenuIconZh.pdf (20x16pt): Chinese mode — solid capsule pill with negative-space cutout "文"
+//    - MenuIconEn.pdf (20x16pt): English mode — crisp hollow capsule pill with bold "EN"
+//    Distinctive rounded-capsule silhouette + solid/hollow contrast makes ZH vs EN unmistakable at a glance
+//    and visually distinct from macOS's built-in square 拼 / A icons.
+
+func generateMenuBarCapsulePDF(filename: String, glyph: String, font: NSFont, filled: Bool, yNudge: CGFloat = 0) {
+    let pdfURL = resourcesDir.appendingPathComponent(filename)
+    let w: CGFloat = 20.0
+    let h: CGFloat = 16.0
+    var mediaBox = CGRect(x: 0, y: 0, width: w, height: h)
+    guard let pdfCtx = CGContext(pdfURL as CFURL, mediaBox: &mediaBox, nil) else {
+        fputs("failed to create \(filename) context\n", stderr)
+        exit(1)
+    }
+    pdfCtx.beginPDFPage(nil)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: pdfCtx, flipped: false)
+
+    let pillRect = NSRect(x: 1.0, y: 1.2, width: w - 2.0, height: h - 2.4)
+    let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 5.2, yRadius: 5.2)
+
+    let attrStr = NSAttributedString(
+        string: glyph,
+        attributes: [
+            .font: font,
+            .foregroundColor: NSColor.black,
+        ]
+    )
+    let gSize = attrStr.size()
+    let drawPoint = NSPoint(
+        x: (w - gSize.width) / 2.0,
+        y: (h - gSize.height) / 2.0 + yNudge
+    )
+
+    if filled {
+        // Solid capsule with PURE VECTOR even-odd negative-space cutout via CoreText glyph paths
+        // Expand by half the stroke width (0.65pt) so filled and stroked capsules match exact visual outer bounds!
+        let filledRect = pillRect.insetBy(dx: -0.65, dy: -0.65)
+        let combined = CGMutablePath()
+        combined.addPath(CGPath(roundedRect: filledRect, cornerWidth: 5.85, cornerHeight: 5.85, transform: nil))
+
+        let line = CTLineCreateWithAttributedString(attrStr)
+        let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+        let glyphBounds = CTLineGetImageBounds(line, pdfCtx)
+        let tx = (w - glyphBounds.width) / 2.0 - glyphBounds.minX
+        let ty = (h - glyphBounds.height) / 2.0 - glyphBounds.minY + yNudge
+
+        for run in runs {
+            let runAttrs = CTRunGetAttributes(run) as NSDictionary
+            let ctFont = runAttrs[kCTFontAttributeName as NSString] as! CTFont
+            let count = CTRunGetGlyphCount(run)
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
+            CTRunGetPositions(run, CFRangeMake(0, count), &positions)
+            for i in 0..<count {
+                if let gPath = CTFontCreatePathForGlyph(ctFont, glyphs[i], nil) {
+                    var transform = CGAffineTransform(translationX: tx + positions[i].x, y: ty + positions[i].y)
+                    if let moved = gPath.copy(using: &transform) {
+                        combined.addPath(moved)
+                    }
+                }
+            }
+        }
+        pdfCtx.addPath(combined)
+        pdfCtx.setFillColor(NSColor.black.cgColor)
+        pdfCtx.fillPath(using: .evenOdd)
+    } else {
+        // Hollow capsule outline with solid bold glyph
+        pillPath.lineWidth = 1.35
+        NSColor.black.setStroke()
+        pillPath.stroke()
+        attrStr.draw(at: drawPoint)
+    }
+
+    NSGraphicsContext.restoreGraphicsState()
+    pdfCtx.endPDFPage()
+    pdfCtx.closePDF()
 }
-pdfCtx.beginPDFPage(nil)
-NSGraphicsContext.saveGraphicsState()
-NSGraphicsContext.current = NSGraphicsContext(cgContext: pdfCtx, flipped: false)
 
-let frameRect = NSRect(x: 1.2, y: 1.0, width: 15.6, height: 14.0)
-let framePath = NSBezierPath(roundedRect: frameRect, xRadius: 3.2, yRadius: 3.2)
-framePath.lineWidth = 1.25
-NSColor.black.setStroke()
-framePath.stroke()
+let parentFont = NSFont.systemFont(ofSize: 10.2, weight: .bold)
+let zhFont = NSFont(name: "PingFangSC-Semibold", size: 10.2)
+    ?? NSFont.systemFont(ofSize: 10.2, weight: .bold)
+let enFont = NSFont.systemFont(ofSize: 8.6, weight: .heavy)
 
-let pdfFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
-let pdfGlyph = NSAttributedString(
-    string: "K",
-    attributes: [
-        .font: pdfFont,
-        .foregroundColor: NSColor.black,
-    ]
-)
-let pgSize = pdfGlyph.size()
-pdfGlyph.draw(at: NSPoint(
-    x: (18.0 - pgSize.width) / 2.0,
-    y: (16.0 - pgSize.height) / 2.0
-))
+generateMenuBarCapsulePDF(filename: "MenuIcon.pdf", glyph: "K", font: parentFont, filled: false, yNudge: -0.2)
+generateMenuBarCapsulePDF(filename: "MenuIconZh.pdf", glyph: "文", font: zhFont, filled: true, yNudge: -0.2)
+generateMenuBarCapsulePDF(filename: "MenuIconEn.pdf", glyph: "EN", font: enFont, filled: false, yNudge: -0.1)
 
-NSGraphicsContext.restoreGraphicsState()
-pdfCtx.endPDFPage()
-pdfCtx.closePDF()
-
-print("✅ Generated macos/Resources/MenuIcon.pdf (18x16pt transparent vector template)")
+print("✅ Generated macos/Resources/MenuIcon.pdf, MenuIconZh.pdf, MenuIconEn.pdf (20x16pt vector templates)")
