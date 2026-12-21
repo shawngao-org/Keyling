@@ -56,6 +56,11 @@ final class ClipboardHistoryMonitor {
 
         guard bridge.getConfig()?.clipboard_history_enabled == true else { return }
 
+        // Never record clipboard changes while macOS Secure Event Input (password field) is active
+        if SecureInputDetector.shared.isSystemSecureEventInputEnabled() {
+            return
+        }
+
         // Respect password-manager & transient privacy markers strictly
         if let types = pb.types {
             for t in types where Self.concealedTypes.contains(t.rawValue) {

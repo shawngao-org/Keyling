@@ -64,7 +64,11 @@ final class LLIMKInputController: IMKInputController {
         super.activateServer(sender)
         lastClient = sender ?? self.client()
         shiftDownAlone = false
+        SecureInputDetector.shared.invalidateTerminalCache()
         bindPanelCallbacks()
+        if SecureInputDetector.shared.shouldBypassForPasswordInput(client: lastClient) {
+            clearActiveCompositionForSecureInput(client: lastClient)
+        }
     }
 
     override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
@@ -123,10 +127,44 @@ final class LLIMKInputController: IMKInputController {
         "（）", "【】", "《》", "“”", "‘’"
     ]
 
+    private func clearActiveCompositionForSecureInput(client sender: Any?) {
+        shiftDownAlone = false
+        if hadMarkedText {
+            if let textInput = sender as? IMKTextInput {
+                textInput.setMarkedText(
+                    "",
+                    selectionRange: NSRange(location: 0, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                )
+            }
+            hadMarkedText = false
+        }
+        _ = bridge.resetComposition()
+        panel.hide()
+        ClipboardPanelManager.shared.hide()
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event = event else { return false }
         if let sender = sender {
             lastClient = sender
+        }
+
+        // Strict password / secure-input bypass: pass every key & modifier straight to macOS default handling
+        // (covers NSSecureTextField, browser <input type="password">, system auth, and terminal sudo/ssh prompts).
+        if SecureInputDetector.shared.shouldBypassForPasswordInput(client: sender) {
+            if hadMarkedText || ClipboardPanelManager.shared.isVisible {
+                clearActiveCompositionForSecureInput(client: sender)
+            } else {
+                shiftDownAlone = false
+            }
+            if event.type == .keyDown {
+                let code = Int(event.keyCode)
+                if code == kVK_Return || code == kVK_ANSI_KeypadEnter || code == kVK_Escape {
+                    SecureInputDetector.shared.invalidateTerminalCache()
+                }
+            }
+            return false
         }
 
         if event.type == .flagsChanged {
@@ -134,6 +172,13 @@ final class LLIMKInputController: IMKInputController {
         }
         if event.type != .keyDown {
             return false
+        }
+
+        // Invalidate negative PTY cache on Enter/Ctrl-C so a `sudo`/`ssh` password prompt spawned
+        // right after pressing Enter is detected immediately on the very first password character.
+        let keyCode = Int(event.keyCode)
+        if keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter || keyCode == kVK_Escape {
+            SecureInputDetector.shared.invalidateTerminalCache()
         }
 
         // Any normal key press cancels a pending standalone Shift tap
