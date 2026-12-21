@@ -84,12 +84,25 @@ sudo rm -rf "/Library/Input Methods/Keyling.app"
 | 中 / 英模式切换 | 单击 `Shift` | 单击 `Shift` |
 | 切换传统 / AI 翻译 | `Ctrl+T` | `Ctrl+T` |
 | 切换全角 / 半角标点 | `Ctrl+.` | `Ctrl+.` |
+| 打开 / 关闭剪贴板历史 | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 
 ### 输入与词库
 
 - **拼音方案**：支持全拼，以及小鹤、微软、自然码、搜狗、智能 ABC 五种双拼；支持简拼与简全混拼（如 `zg` → 中国、`zgren` → 中国人）、按项开关的模糊音（平翘舌、前后鼻音、`l/n`、`f/h`）、常见邻键/换位纠错，以及基于 Viterbi N-gram 的整句组词与动态调频。
 - **`u` 笔画与拆字输入**：输入 `u` 开头进入笔画/拆字模式，支持五笔画（`h` 横、`s` 竖、`p` 撇、`n`/`d` 捺点、`z` 折，如 `uhspn` → `木`）及部件拆字（如 `uhuohuohuo` → `焱`、`uriyue` → `明`），候选旁自动标注带声调拼音；双拼模式下使用 `uu` 或 `u'` 触发。
 - **Emoji 输入**：中英文模式下输入对应词或拼音自动联想常用 Emoji（如 `kaixin` → `😄`、`kafei` → `☕`、`emoji` / `biaoqing` 浏览常用表情）；英文模式下亦支持 `:fire`、`:smile` 等冒号关键词检索。
+- **多语言日期与时间快捷输入**：支持简中、繁中、英语、日语、韩语、法语、德语、西班牙语、俄语的本地化日期、时间、日期时间、星期与时间戳快捷上屏，并会自动附带当前学习目标语言的对应格式：
+
+| 类别 | 中文模式触发词（含双拼） | 英文 / 拉丁模式触发词 | 输出示例（遵循各语言书写习惯） |
+| --- | --- | --- | --- |
+| 日期 | `rq` / `riqi` / `jintian` / `mt` / `zt` | `date` / `today` / `tomorrow` / `yesterday` | `2026年12月21日`、`December 21, 2026`、`2026-12-21` |
+| 时间 | `sj` / `shijian` / `xianzai` | `time` / `now` | `12:27`、`12点27分`、`12:27 PM` |
+| 日期时间 | `rqsj` / `riqishijian` | `datetime` | `2026年12月21日 12:27`、`December 21, 2026 12:27 PM` |
+| 星期 / 年份 | `xq` / `xingqi` / `jinnian` | `week` / `weekday` / `year` | `星期一`、`Monday`、`2026年` |
+| 时间戳 / ISO | `sjc` / `shijianchuo` | `timestamp` / `isodate` / `:iso` | `1797827265`、`2026-12-21T12:27:45+08:00` |
+| 其他常见语言 | `rqja` / `sjde` / `rqsjfr` / `xqko` 等（后缀支持 `tw`/`en`/`ja`/`ko`/`fr`/`de`/`es`/`ru`） | 原生词：`hiduke`/`jikan`（日）、`naljja`/`sigan`（韩）、`datum`/`uhrzeit`（德）、`fecha`/`hora`（西）、`aujourdhui`/`heure`（法）、`segodnya`/`vremya`（俄）；或冒号命令 `:date-ja`、`:time de`、`:datetime-fr` | `令和8年12月21日`、`2026년 12월 21일`、`21.12.2026, 12:27 Uhr`、`21 décembre 2026`、`21 de diciembre de 2026`、`21 декабря 2026 г.` |
+
+- **剪贴板历史（类 Windows `Win+V`）**：按 `Ctrl+Shift+V`（可自定义）或通过顶部输入法菜单在光标附近呼出悬浮剪贴板面板，支持文本与截图记录、自动去重、固定置顶（`P`）、单项删除（`⌫`）、清空未固定项、`↑/↓` + `Enter` 或数字键 `1-9` / 鼠标单击直接粘贴，并自动跳过密码管理器的敏感剪贴板内容（`ConcealedType` / `TransientType`）。
 - **标点与自动补全**：中文模式下自动映射全角标点（保留数字上下文中的小数点如 `3.14`）；所有语言默认开启括号/引号自动补全，删除空括号对时会成对删除。
 - **官方词库与个人词典**：后台自动加载并按周期同步 Google AOSP Pinyin 65k 词库与 CC-CEDICT 双语词典；支持导入和导出 Google Gboard 个人词典 TSV，以及自造词持久化。
 

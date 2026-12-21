@@ -84,12 +84,25 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 | Switch ZH / EN mode | Tap `Shift` | Tap `Shift` |
 | Switch Traditional / AI mode | `Ctrl+T` | `Ctrl+T` |
 | Toggle punctuation width | `Ctrl+.` | `Ctrl+.` |
+| Toggle clipboard history | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 
 ### Input Engine & Dictionaries
 
 - **Pinyin schemes**: Full Pinyin plus five Shuangpin layouts (Xiaohe, Microsoft, Ziranma, Sogou, Zhineng ABC), initialism and mixed Jianpin (`zg` → 中国, `zgren` → 中国人), per-pair fuzzy Pinyin, adjacency/transposition typo tolerance, Viterbi N-gram sentence decoding, and dynamic frequency promotion.
 - **`u`-mode stroke & radical-split input**: Start with `u` for five-stroke input (`h` 一, `s` 丨, `p` 丿, `n`/`d` 丶, `z` 乙, e.g. `uhspn` → `木`) or radical composition (`uhuohuohuo` → `焱`, `uriyue` → `明`), with tone-marked Pinyin shown next to each character (use `uu` or `u'` in Shuangpin schemes where `u` maps to `sh`).
 - **Emoji input**: Contextual emoji candidates in both Chinese and English modes (e.g. `kaixin` → `😄`, `coffee` → `☕`, `emoji`/`biaoqing`), plus `:keyword` search in English mode (e.g. `:fire` → `🔥`).
+- **Multilingual date & time quick inputs**: Locale-aware quick insertion for Simplified/Traditional Chinese, English, Japanese, Korean, French, German, Spanish, and Russian, automatically surfacing your active learning target language's format alongside the primary locale:
+
+| Type | Chinese Mode (Full / Jianpin / Shuangpin) | English / Latin Mode | Example Output |
+| --- | --- | --- | --- |
+| Date | `rq` / `riqi` / `jintian` / `mt` / `zt` | `date` / `today` / `tomorrow` / `yesterday` | `2026年12月21日`, `December 21, 2026`, `2026-12-21` |
+| Time | `sj` / `shijian` / `xianzai` | `time` / `now` | `12:27`, `12点27分`, `12:27 PM` |
+| Date & Time | `rqsj` / `riqishijian` | `datetime` | `2026年12月21日 12:27`, `December 21, 2026 12:27 PM` |
+| Weekday / Year | `xq` / `xingqi` / `jinnian` | `week` / `weekday` / `year` | `星期一`, `Monday`, `2026` |
+| Timestamp / ISO | `sjc` / `shijianchuo` | `timestamp` / `isodate` / `:iso` | `1797827265`, `2026-12-21T12:27:45+08:00` |
+| Other languages | `rqja`, `sjde`, `rqsjfr`, `xqko` (suffixes: `tw`/`en`/`ja`/`ko`/`fr`/`de`/`es`/`ru`) | Native triggers: `hiduke`/`jikan` (JA), `naljja`/`sigan` (KO), `datum`/`uhrzeit` (DE), `fecha`/`hora` (ES), `aujourdhui`/`heure` (FR), `segodnya`/`vremya` (RU); or colon commands `:date-ja`, `:time de`, `:datetime-fr` | `令和8年12月21日`, `2026년 12월 21일`, `21.12.2026, 12:27 Uhr`, `21 décembre 2026`, `21 de diciembre de 2026`, `21 декабря 2026 г.` |
+
+- **Clipboard history (Win+V style)**: Press `Ctrl+Shift+V` (customizable) or use the top input menu to open a floating themed clipboard history panel near the caret. Captures text and screenshots locally in SQLite (WAL), supports deduplication, pinning (`P`), deletion (`⌫`), clearing unpinned items, `↑`/`↓` + `Enter` / `1-9` / mouse click pasting, and automatically ignores concealed/transient password-manager entries.
 - **Punctuation & auto-pairing**: Automatic full-width Chinese punctuation (preserving decimal points such as `3.14`); bracket/quote auto-pairing across all languages with paired Backspace deletion of empty pairs.
 - **Dictionaries**: Background loading and scheduled sync of Google AOSP Pinyin 65k and CC-CEDICT, plus Google Gboard personal dictionary TSV import/export and persistent user-coined words.
 
