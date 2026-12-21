@@ -9,9 +9,6 @@ final class LLIMKInputController: IMKInputController {
     private let bridge = LlimeBridge.shared
     private let panel = CandidateWindowManager.shared
 
-    // State to detect clean single-tap Shift modifier switching (without interfering with Shift+A, Shift+Tab, etc.)
-    private var shiftDownAlone = false
-    private var lastModifierFlags: NSEvent.ModifierFlags = []
     /// Tracks whether we currently have active marked text in the host client so we never call
     /// redundant `setMarkedText("")` on unhandled keys or right after `insertText`.
     private var hadMarkedText = false
@@ -23,16 +20,174 @@ final class LLIMKInputController: IMKInputController {
     /// Tracks the last active IMK client so mouse clicks on the floating candidate panel
     /// always deliver text to the right client even across multi-window controller instances.
     private var lastClient: Any?
+    var currentEffectiveClient: Any? { self.client() ?? self.lastClient }
     private static var menuThemeIds: [String] = []
-    /// Tracks the last macOS system input mode ID (`...Keyling.zh` vs `...Keyling.en`) so `setValue`
-    /// only syncs `input_mode` when the user actually switches system input sources, and NEVER resets
-    /// an in-session Shift toggle on routine window/app activation.
-    private static var lastSystemInputModeId: String?
+    /// Tracks the last macOS system input mode ID (`...Keyling.zh` vs `...Keyling.en`) actually observed via
+    /// `setValue(_:forTag:client:)` — kept strictly separate from programmatic `selectMode` requests so
+    /// WeChat/Qt clients that drop or delay `selectMode` cannot desynchronize or bounce back ZH/EN switches.
+    private static var lastObservedSystemModeId: String?
+    /// Set when Keyling itself initiates `selectMode(...)` after an in-session Shift/menu toggle.
+    /// Kept until the user explicitly changes input source from outside (menu bar / Ctrl+Space / CapsLock),
+    /// preventing delayed or stale per-widget `setValue` callbacks (even seconds later!) from reverting our mode.
+    private static var expectedProgrammaticModeId: String?
+    private static var lastActivateTime: TimeInterval = 0
+    private static var hasCompletedColdStartSync = false
+    private static var isRebindingAfterWake = false
+    private static var globalTISObserver: NSObjectProtocol?
     private static let menuLog = OSLog(subsystem: "com.keyling.inputmethod", category: "Menu")
+
+    private static var monotonicNow: TimeInterval {
+        ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Observes real macOS TIS input-source changes (top menu bar click, Ctrl+Space, or system CapsLock)
+    /// so we distinguish genuine user system switches from stale per-widget `setValue` callbacks in WeChat/Qt.
+    static func installGlobalTISObserverIfNeeded() {
+        guard globalTISObserver == nil else { return }
+        globalTISObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { _ in
+            guard let liveId = currentSystemInputSourceId() else { return }
+            guard liveId.hasPrefix("com.keyling.inputmethod.Keyling.") else { return }
+            lastObservedSystemModeId = liveId
+
+            // If this matches our own `selectMode` request, confirm & keep our mode untouched
+            if let expected = expectedProgrammaticModeId, liveId == expected {
+                ImkDiagLog.log("TIS confirmed programmatic mode: \(liveId)")
+                return
+            }
+
+            // Otherwise, the user explicitly picked Keyling.zh or Keyling.en from macOS system UI / CapsLock!
+            expectedProgrammaticModeId = nil
+            guard var cfg = LlimeBridge.shared.getConfig() else { return }
+            let targetMode = liveId.hasSuffix(".en") ? "english" : "chinese"
+            if cfg.input_mode != targetMode {
+                ImkDiagLog.log("TIS external user switch -> \(targetMode) (\(liveId))")
+                cfg.input_mode = targetMode
+                LlimeBridge.shared.updateConfig(cfg)
+                LlimeIPC.notifyExternalStateDidChange()
+                NotificationCenter.default.post(name: .llimeConfigDidChange, object: nil)
+            }
+        }
+    }
+
+    /// Fallback invoked if a Shift tap occurs in WeChat/Qt while no controller instance is currently active.
+    @discardableResult
+    static func triggerStandaloneModifierSwitchFallback(key: String) -> Bool {
+        let dto = KeyEventDTO(key: key, text: "", shift: false, ctrl: false, alt: false, cmd: false, is_modifier_tap: true)
+        guard let resp = LlimeBridge.shared.handleKey(dto), resp.handled else {
+            return false
+        }
+        ImkDiagLog.log("Standalone modifier switch (\(key)) -> \(resp.snapshot.input_mode)")
+        if let theme = LlimeBridge.shared.getActiveTheme() {
+            CandidateWindowManager.shared.update(snapshot: resp.snapshot, theme: theme, client: nil, anchorMoved: false)
+        }
+        return true
+    }
+
+    /// Called by `LLIMKAppDelegate` right before macOS sleeps or locks the screen.
+    static func handleWillSleepOrLock() {
+        ImkDiagLog.log("handleWillSleepOrLock")
+        ModifierTapCoordinator.shared.clearPendingTap()
+        _ = LlimeBridge.shared.resetComposition()
+        CandidateWindowManager.shared.hide()
+        ClipboardPanelManager.shared.hide()
+    }
+
+    /// Called by `LLIMKAppDelegate` after macOS wakes from sleep or unlocks the screen.
+    static func handleDidWakeOrUnlock(triggerRebind: Bool) {
+        ImkDiagLog.log("handleDidWakeOrUnlock(triggerRebind=\(triggerRebind))")
+        SecureInputDetector.shared.invalidateTerminalCache()
+        ModifierTapCoordinator.shared.resetAfterSleepOrWake()
+
+        // If Keyling.en (smRoman) was active when entering WeChat after wake, ensure CJK-capable Keyling.zh is selected
+        if let liveSysId = currentSystemInputSourceId(),
+           liveSysId.hasPrefix("com.keyling.inputmethod.Keyling."),
+           expectedProgrammaticModeId == nil {
+            lastObservedSystemModeId = liveSysId
+            if var cfg = LlimeBridge.shared.getConfig() {
+                let targetMode = liveSysId.hasSuffix(".en") ? "english" : "chinese"
+                if cfg.input_mode != targetMode {
+                    cfg.input_mode = targetMode
+                    LlimeBridge.shared.updateConfig(cfg)
+                    LlimeIPC.notifyExternalStateDidChange()
+                    NotificationCenter.default.post(name: .llimeConfigDidChange, object: nil)
+                }
+            }
+        }
+
+        guard triggerRebind, !isRebindingAfterWake else { return }
+        schedulePostWakeSessionRebind()
+    }
+
+    /// Safely bounces macOS TIS (Keyling.zh -> ASCII -> Keyling.zh) once after wake/unlock so apps that cache
+    /// dead `IMKInputSession` handles across sleep (notably WeChat 4.x Qt 6) transparently reconnect.
+    /// NOTE: Always rebinds to `com.keyling.inputmethod.Keyling.zh` (`smSimpChinese`) if frontmost app is WeChat,
+    /// because Qt 6 `QNSView` disables CJK composition if bound to a `smRoman` (`Keyling.en`) source!
+    private static func schedulePostWakeSessionRebind() {
+        isRebindingAfterWake = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            defer { isRebindingAfterWake = false }
+
+            guard !IsSecureEventInputEnabled() else { return }
+            guard !isScreenCurrentlyLocked() else { return }
+            guard let originalId = currentSystemInputSourceId(),
+                  originalId.hasPrefix("com.keyling.inputmethod.Keyling") else {
+                return
+            }
+            let sinceKeyDown = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+            if sinceKeyDown < 0.5 { return }
+            if let snap = LlimeBridge.shared.snapshot(), !snap.preedit.isEmpty { return }
+
+            guard let asciiSrc = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue(),
+                  let asciiPtr = TISGetInputSourceProperty(asciiSrc, kTISPropertyInputSourceID) else {
+                return
+            }
+            let asciiId = Unmanaged<CFString>.fromOpaque(asciiPtr).takeUnretainedValue() as String
+            guard asciiId != originalId else { return }
+
+            let frontBid = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            let restoreId = isQtNonSubmodeSwitchingClient(bundleId: frontBid)
+                ? "com.keyling.inputmethod.Keyling.zh"
+                : originalId
+
+            ImkDiagLog.log("Post-wake IMK rebind: \(originalId) -> \(asciiId) -> \(restoreId)")
+            TISSelectInputSource(asciiSrc)
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard currentSystemInputSourceId() == asciiId else { return }
+                let filter = [kTISPropertyInputSourceID as String: restoreId] as CFDictionary
+                if let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
+                   let target = list.first {
+                    TISSelectInputSource(target)
+                }
+            }
+        }
+    }
+
+    static func isScreenCurrentlyLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return (dict["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    /// Qt 6 applications (notably WeChat 4.x `xwechat_mac`) tear down CJK `NSTextInputClient` marked-text
+    /// composition and drop `IMKInputSession` whenever the active TIS sub-mode switches to `smRoman` (`Keyling.en`).
+    /// Keeping WeChat pinned to `Keyling.zh` (`smSimpChinese`) while toggling ZH/EN internally inside Rust
+    /// prevents WeChat from ever losing Chinese composition or disconnecting!
+    private static func isQtNonSubmodeSwitchingClient(bundleId: String?) -> Bool {
+        guard let bid = bundleId, !bid.isEmpty else { return false }
+        return bid == "com.tencent.xinWeChat" || bid.hasPrefix("com.tencent.flue")
+    }
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)
         lastClient = inputClient
+        ModifierTapCoordinator.shared.registerController(self)
+        Self.installGlobalTISObserverIfNeeded()
         bindPanelCallbacks()
     }
 
@@ -62,12 +217,58 @@ final class LLIMKInputController: IMKInputController {
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        Self.installGlobalTISObserverIfNeeded()
+        Self.lastActivateTime = Self.monotonicNow
         lastClient = sender ?? self.client()
-        shiftDownAlone = false
+        let clientBid = (lastClient as? IMKTextInput)?.bundleIdentifier()
+            ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown"
+        ImkDiagLog.log("activateServer client=\(clientBid) sysMode=\(Self.currentSystemInputSourceId() ?? "nil")")
+
         SecureInputDetector.shared.invalidateTerminalCache()
         bindPanelCallbacks()
+        ModifierTapCoordinator.shared.activate(controller: self)
+
+        if !Self.hasCompletedColdStartSync {
+            Self.hasCompletedColdStartSync = true
+            if let liveSysId = Self.currentSystemInputSourceId(),
+               liveSysId.hasPrefix("com.keyling.inputmethod.Keyling.") {
+                Self.lastObservedSystemModeId = liveSysId
+                if var cfg = bridge.getConfig() {
+                    let targetMode = liveSysId.hasSuffix(".en") ? "english" : "chinese"
+                    if cfg.input_mode != targetMode {
+                        cfg.input_mode = targetMode
+                        bridge.updateConfig(cfg)
+                        LlimeIPC.notifyExternalStateDidChange()
+                        NotificationCenter.default.post(name: .llimeConfigDidChange, object: nil)
+                    }
+                }
+            }
+        }
+
+        // If entering WeChat while TIS was left on `Keyling.en` (`smRoman`) by another app, switch TIS back
+        // to `Keyling.zh` (`smSimpChinese`) so Qt 6 `QNSView` enables full CJK IMK composition!
+        if Self.isQtNonSubmodeSwitchingClient(bundleId: clientBid),
+           Self.currentSystemInputSourceId() == "com.keyling.inputmethod.Keyling.en" {
+            Self.expectedProgrammaticModeId = "com.keyling.inputmethod.Keyling.zh"
+            DispatchQueue.main.async { [weak self] in
+                let rawClient: Any? = self?.lastClient ?? self?.client()
+                if let ti = rawClient as? IMKTextInput {
+                    ti.selectMode("com.keyling.inputmethod.Keyling.zh")
+                }
+            }
+        }
+
         if SecureInputDetector.shared.shouldBypassForPasswordInput(client: lastClient) {
             clearActiveCompositionForSecureInput(client: lastClient)
+        } else if !Self.isQtNonSubmodeSwitchingClient(bundleId: clientBid), let cfg = bridge.getConfig() {
+            let expectedModeId = (cfg.input_mode == "english")
+                ? "com.keyling.inputmethod.Keyling.en"
+                : "com.keyling.inputmethod.Keyling.zh"
+            if let liveSysId = Self.currentSystemInputSourceId(),
+               liveSysId.hasPrefix("com.keyling.inputmethod.Keyling."),
+               liveSysId != expectedModeId {
+                syncSystemInputMode(mode: cfg.input_mode, client: lastClient)
+            }
         }
     }
 
@@ -75,18 +276,43 @@ final class LLIMKInputController: IMKInputController {
         super.setValue(value, forTag: tag, client: sender)
         guard tag == kTextServiceInputModePropertyTag,
               let modeId = value as? String else { return }
-        // Ignore repeated callbacks for the same system input mode (fired on every app/window switch)
-        guard modeId != Self.lastSystemInputModeId else { return }
-        Self.lastSystemInputModeId = modeId
+
+        let clientBid = ((sender ?? lastClient) as? IMKTextInput)?.bundleIdentifier()
+            ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown"
+        let prevObserved = Self.lastObservedSystemModeId
+        Self.lastObservedSystemModeId = modeId
+
+        // 1. Inside WeChat/Qt, TIS stays pinned to `Keyling.zh` (`smSimpChinese`) while ZH/EN toggles in-memory,
+        //    so per-widget `setValue` callbacks from WeChat must never overwrite our live `input_mode`!
+        if Self.isQtNonSubmodeSwitchingClient(bundleId: clientBid) && Self.expectedProgrammaticModeId != nil {
+            ImkDiagLog.log("setValue ignored in Qt client=\(clientBid) modeId=\(modeId) expected=\(Self.expectedProgrammaticModeId ?? "nil")")
+            return
+        }
+
+        // 2. If Keyling itself initiated an in-session Shift/menu mode switch (`expectedProgrammaticModeId`),
+        //    never let a delayed or stale per-document `setValue` callback revert our mode!
+        //    (Real external user switches via menu bar / CapsLock are handled deterministically in `globalTISObserver`.)
+        if let expected = Self.expectedProgrammaticModeId {
+            if modeId == expected {
+                ImkDiagLog.log("setValue matched expected programmatic mode=\(modeId) client=\(clientBid)")
+            } else {
+                ImkDiagLog.log("setValue ignored stale mode=\(modeId) while expected=\(expected) client=\(clientBid)")
+            }
+            return
+        }
+
+        // 3. Ignore repeated callbacks for the exact same system input mode
+        guard modeId != prevObserved else { return }
+
         guard var cfg = bridge.getConfig() else { return }
         if modeId.hasSuffix(".en") && cfg.input_mode != "english" {
-            os_log("System input mode changed -> English (%{public}@)", log: Self.menuLog, type: .default, modeId)
+            ImkDiagLog.log("setValue external switch -> english (\(modeId)) client=\(clientBid)")
             cfg.input_mode = "english"
             bridge.updateConfig(cfg)
             LlimeIPC.notifyExternalStateDidChange()
             NotificationCenter.default.post(name: .llimeConfigDidChange, object: nil)
         } else if modeId.hasSuffix(".zh") && cfg.input_mode != "chinese" {
-            os_log("System input mode changed -> Chinese (%{public}@)", log: Self.menuLog, type: .default, modeId)
+            ImkDiagLog.log("setValue external switch -> chinese (\(modeId)) client=\(clientBid)")
             cfg.input_mode = "chinese"
             bridge.updateConfig(cfg)
             LlimeIPC.notifyExternalStateDidChange()
@@ -95,6 +321,9 @@ final class LLIMKInputController: IMKInputController {
     }
 
     override func deactivateServer(_ sender: Any!) {
+        let clientBid = ((sender ?? lastClient) as? IMKTextInput)?.bundleIdentifier() ?? "unknown"
+        ImkDiagLog.log("deactivateServer client=\(clientBid)")
+        ModifierTapCoordinator.shared.deactivate(controller: self)
         if hadMarkedText {
             if let textInput = sender as? IMKTextInput {
                 textInput.setMarkedText(
@@ -128,7 +357,7 @@ final class LLIMKInputController: IMKInputController {
     ]
 
     private func clearActiveCompositionForSecureInput(client sender: Any?) {
-        shiftDownAlone = false
+        ModifierTapCoordinator.shared.clearPendingTap()
         if hadMarkedText {
             if let textInput = sender as? IMKTextInput {
                 textInput.setMarkedText(
@@ -156,7 +385,7 @@ final class LLIMKInputController: IMKInputController {
             if hadMarkedText || ClipboardPanelManager.shared.isVisible {
                 clearActiveCompositionForSecureInput(client: sender)
             } else {
-                shiftDownAlone = false
+                ModifierTapCoordinator.shared.clearPendingTap()
             }
             if event.type == .keyDown {
                 let code = Int(event.keyCode)
@@ -168,7 +397,10 @@ final class LLIMKInputController: IMKInputController {
         }
 
         if event.type == .flagsChanged {
-            return handleFlagsChanged(event, client: sender)
+            ModifierTapCoordinator.shared.handleIMKFlagsChanged(event, controller: self, client: sender)
+            // Always return `false` for `.flagsChanged` so host apps (especially WeChat/Qt/Electron)
+            // always receive the matching Shift-up event and never get stuck with Shift held down.
+            return false
         }
         if event.type != .keyDown {
             return false
@@ -182,7 +414,7 @@ final class LLIMKInputController: IMKInputController {
         }
 
         // Any normal key press cancels a pending standalone Shift tap
-        shiftDownAlone = false
+        ModifierTapCoordinator.shared.noteKeyDown()
 
         // Win+V-style Clipboard History Panel: intercept navigation when visible, or toggle via shortcut
         if ClipboardPanelManager.shared.isVisible {
@@ -254,40 +486,16 @@ final class LLIMKInputController: IMKInputController {
         return true
     }
 
-    private func handleFlagsChanged(_ event: NSEvent, client sender: Any!) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let prev = lastModifierFlags
-        lastModifierFlags = flags
-
-        let shiftNow = flags.contains(.shift)
-        let shiftBefore = prev.contains(.shift)
-        let otherMods = flags.subtracting([.shift, .capsLock])
-
-        // Detect standalone Shift press -> release
-        if shiftNow && !shiftBefore && otherMods.isEmpty {
-            shiftDownAlone = true
-            return false
-        }
-        if !shiftNow && shiftBefore && shiftDownAlone && otherMods.isEmpty {
-            shiftDownAlone = false
-            let dto = KeyEventDTO(key: "Shift", text: "", shift: false, ctrl: false, alt: false, cmd: false, is_modifier_tap: true)
-            if let resp = bridge.handleKey(dto), resp.handled {
-                applyResponse(resp, client: sender)
-                return true
-            }
-            return false
-        }
-        if !otherMods.isEmpty {
-            shiftDownAlone = false
-        }
-
-        // Detect CapsLock toggle if user configured CapsLock as switch key
-        if flags.contains(.capsLock) != prev.contains(.capsLock) {
-            let dto = KeyEventDTO(key: "CapsLock", text: "", shift: false, ctrl: false, alt: false, cmd: false, is_modifier_tap: true)
-            if let resp = bridge.handleKey(dto), resp.handled {
-                applyResponse(resp, client: sender)
-                return true
-            }
+    @discardableResult
+    func triggerModifierSwitch(key: String, client sender: Any?) -> Bool {
+        let dto = KeyEventDTO(key: key, text: "", shift: false, ctrl: false, alt: false, cmd: false, is_modifier_tap: true)
+        if let resp = bridge.handleKey(dto), resp.handled {
+            let effective = sender ?? self.currentEffectiveClient
+            let bid = (effective as? IMKTextInput)?.bundleIdentifier()
+                ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown"
+            ImkDiagLog.log("triggerModifierSwitch(\(key)) -> \(resp.snapshot.input_mode) client=\(bid)")
+            applyResponse(resp, client: effective)
+            return true
         }
         return false
     }
@@ -335,10 +543,11 @@ final class LLIMKInputController: IMKInputController {
     }
 
     private func applyResponse(_ resp: KeyResponseDTO, client sender: Any!) {
-        guard let textInput = sender as? IMKTextInput else { return }
+        let effectiveClient = sender ?? self.client() ?? self.lastClient
+        let textInput = effectiveClient as? IMKTextInput
 
         let didCommit: Bool
-        if let commit = resp.commit_text, !commit.isEmpty {
+        if let textInput = textInput, let commit = resp.commit_text, !commit.isEmpty {
             textInput.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
             didCommit = true
 
@@ -356,36 +565,38 @@ final class LLIMKInputController: IMKInputController {
 
         // Update inline marked text cleanly with accurate Pinyin caret position
         let inlineText = resp.snapshot.display_preedit.isEmpty ? resp.snapshot.preedit : resp.snapshot.display_preedit
-        if !inlineText.isEmpty {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .underlineStyle: NSUnderlineStyle.single.rawValue
-            ]
-            let marked = NSAttributedString(string: inlineText, attributes: attrs)
-            let clampedCaret = min(max(0, resp.snapshot.display_preedit_cursor), inlineText.utf16.count)
-            textInput.setMarkedText(
-                marked,
-                selectionRange: NSRange(location: clampedCaret, length: 0),
-                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-            )
-            hadMarkedText = true
-        } else {
-            // `insertText` already commits and clears marked text; only clear explicitly on cancel/backspace
-            if hadMarkedText && !didCommit {
+        if let textInput = textInput {
+            if !inlineText.isEmpty {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .underlineStyle: NSUnderlineStyle.single.rawValue
+                ]
+                let marked = NSAttributedString(string: inlineText, attributes: attrs)
+                let clampedCaret = min(max(0, resp.snapshot.display_preedit_cursor), inlineText.utf16.count)
                 textInput.setMarkedText(
-                    "",
-                    selectionRange: NSRange(location: 0, length: 0),
+                    marked,
+                    selectionRange: NSRange(location: clampedCaret, length: 0),
                     replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
                 )
+                hadMarkedText = true
+            } else {
+                // `insertText` already commits and clears marked text; only clear explicitly on cancel/backspace
+                if hadMarkedText && !didCommit {
+                    textInput.setMarkedText(
+                        "",
+                        selectionRange: NSRange(location: 0, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                    )
+                }
+                hadMarkedText = false
             }
-            hadMarkedText = false
         }
 
         if let theme = bridge.getActiveTheme() {
-            panel.update(snapshot: resp.snapshot, theme: theme, client: sender, anchorMoved: didCommit)
+            panel.update(snapshot: resp.snapshot, theme: theme, client: effectiveClient, anchorMoved: didCommit)
         }
 
         // Keep macOS top menu bar icon (MenuIconZh.pdf vs MenuIconEn.pdf) synchronized with in-session Shift/CapsLock toggles
-        syncSystemInputMode(mode: resp.snapshot.input_mode, client: sender)
+        syncSystemInputMode(mode: resp.snapshot.input_mode, client: effectiveClient)
 
         // If exact local dictionary missed a word/sentence, check local on-device neural MT:
         // 1. Mozilla Bergamot WASM offline NMT (when enabled by user & model pair installed; works on macOS 13–26!)
@@ -556,14 +767,51 @@ final class LLIMKInputController: IMKInputController {
         "zhineng_abc",
     ]
 
+    static func currentSystemInputSourceId() -> String? {
+        guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let rawPtr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else {
+            return nil
+        }
+        return Unmanaged<CFString>.fromOpaque(rawPtr).takeUnretainedValue() as String
+    }
+
     private func syncSystemInputMode(mode: String, client sender: Any?) {
         let targetModeId = (mode == "english")
             ? "com.keyling.inputmethod.Keyling.en"
             : "com.keyling.inputmethod.Keyling.zh"
-        guard Self.lastSystemInputModeId != targetModeId else { return }
-        Self.lastSystemInputModeId = targetModeId
-        if let textInput = (sender ?? self.client() ?? self.lastClient) as? IMKTextInput {
-            textInput.selectMode(targetModeId)
+        Self.expectedProgrammaticModeId = targetModeId
+
+        let capturedClient = sender ?? self.client() ?? self.lastClient
+        let clientBid = (capturedClient as? IMKTextInput)?.bundleIdentifier()
+            ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+
+        // CRITICAL FOR WECHAT 4.x (Qt 6 `QNSView`):
+        // Never switch WeChat's active TIS sub-mode into `Keyling.en` (`smRoman` / `Latn`-only), because Qt 6
+        // disables CJK `NSTextInputClient` composition and tears down `IMKInputSession` (`deactivateServer`)
+        // on `smRoman` sub-modes! Keeping WeChat on `Keyling.zh` (`smSimpChinese`) while toggling ZH/EN
+        // internally in Rust keeps both Shift switching and Chinese composition 100% alive in WeChat.
+        if Self.isQtNonSubmodeSwitchingClient(bundleId: clientBid) {
+            if mode == "chinese" && Self.currentSystemInputSourceId() == "com.keyling.inputmethod.Keyling.en" {
+                DispatchQueue.main.async { [weak self] in
+                    if let textInput = (capturedClient ?? self?.client() ?? self?.lastClient) as? IMKTextInput {
+                        textInput.selectMode("com.keyling.inputmethod.Keyling.zh")
+                    }
+                }
+            }
+            return
+        }
+
+        if Self.lastObservedSystemModeId == targetModeId {
+            return
+        }
+
+        // Dispatch asynchronously on the next runloop turn so we never make a re-entrant XPC `selectMode:`
+        // call while still inside `handle(_:client:)`.
+        DispatchQueue.main.async { [weak self] in
+            guard Self.expectedProgrammaticModeId == targetModeId else { return }
+            if let textInput = (capturedClient ?? self?.client() ?? self?.lastClient) as? IMKTextInput {
+                textInput.selectMode(targetModeId)
+            }
         }
     }
 

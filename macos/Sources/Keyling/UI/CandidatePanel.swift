@@ -112,10 +112,10 @@ final class CandidateWindowManager {
         // Re-query immediately when a partial commit moved the caret forward (`anchorMoved == true`).
         let isContinuingComposition = !anchorMoved && hasSessionAnchor && wasVisible && wasComposing && !snapshot.preedit.isEmpty
         if !isContinuingComposition {
-            if let resolved = Self.resolveValidAnchorRect(from: client) {
+            if let client = client, let resolved = Self.resolveValidAnchorRect(from: client) {
                 lastAnchorRect = resolved
                 hasSessionAnchor = !snapshot.preedit.isEmpty
-            } else if !Self.isValidAnchorRect(lastAnchorRect) {
+            } else if client == nil || !Self.isValidAnchorRect(lastAnchorRect) {
                 let mouse = NSEvent.mouseLocation
                 lastAnchorRect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
                 hasSessionAnchor = false

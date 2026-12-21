@@ -76,21 +76,120 @@ enum LlimeIPC {
     }
 }
 
+/// Tracks the active `IMKServer` instance and automatically re-registers Keyling's XPC endpoint
+/// (`com.apple.inputmethodkit.setxpcendpoint`) if macOS ever restarts `imklaunchagent` across sleep/wake,
+/// ensuring App-Store sandboxed clients (such as WeChat, Notes, Pages) can always connect.
+enum ImkServerHost {
+    private static var activeServer: IMKServer?
+    private static var recordedLaunchAgentPid: pid_t = 0
+    private static var connectionName: String = "Keyling_Connection"
+    private static var bundleIdentifier: String = "com.keyling.inputmethod.Keyling"
+
+    static func start(connectionName: String, bundleIdentifier: String) {
+        self.connectionName = connectionName
+        self.bundleIdentifier = bundleIdentifier
+        self.recordedLaunchAgentPid = currentImkLaunchAgentPid()
+        self.activeServer = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
+        ImkDiagLog.log("IMKServer started (imklaunchagent pid=\(recordedLaunchAgentPid))")
+    }
+
+    static func refreshEndpointIfLaunchAgentRestarted() {
+        let livePid = currentImkLaunchAgentPid()
+        guard livePid > 0, livePid != recordedLaunchAgentPid else { return }
+        ImkDiagLog.log("Detected imklaunchagent restart (\(recordedLaunchAgentPid) -> \(livePid)); re-registering IMKServer endpoint")
+        recordedLaunchAgentPid = livePid
+        activeServer = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
+    }
+
+    private static func currentImkLaunchAgentPid() -> pid_t {
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.inputmethodkit.imklaunchagent") {
+            return app.processIdentifier
+        }
+        for app in NSWorkspace.shared.runningApplications {
+            if app.executableURL?.lastPathComponent == "imklaunchagent" {
+                return app.processIdentifier
+            }
+        }
+        return 0
+    }
+}
+
 /// Pure background IMK server delegate.
 /// IMPORTANT: Must NEVER call `NSApp.setActivationPolicy` or `NSApp.activate`, otherwise macOS
 /// InputMethodKit immediately deactivates this server and switches the active input source to ABC.
 @objc(LLIMKAppDelegate)
 final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
     private var ipcObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var lockObservers: [NSObjectProtocol] = []
+    private var activityToken: NSObjectProtocol?
+    private var pendingRebindAfterUnlock = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ProcessInfo.processInfo.disableAutomaticTermination("Keyling IMK Server Active")
         ProcessInfo.processInfo.disableSuddenTermination()
+        // Prevent macOS App Nap from throttling our IMK daemon while still allowing normal Mac sleep
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keyling IMK Input Server"
+        )
 
         // Warm up Rust engine & storage overlay on launch, then start Win+V clipboard monitor & update checker
         _ = LlimeBridge.shared
+        LLIMKInputController.installGlobalTISObserverIfNeeded()
+        _ = ModifierTapCoordinator.shared
+        ImkDiagLog.log("Keyling IMK daemon launched")
         ClipboardHistoryMonitor.shared.start()
         UpdateChecker.shared.startBackgroundAutoCheck()
+
+        // Observe macOS sleep / wake / screen lock / unlock so Keyling cleans up transient state and
+        // heals stale IMK sessions (e.g. WeChat 4.x Qt 6 QNSView) automatically after wake!
+        let wsNC = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(
+            wsNC.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.pendingRebindAfterUnlock = true
+                LLIMKInputController.handleWillSleepOrLock()
+            }
+        )
+        workspaceObservers.append(
+            wsNC.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                ImkServerHost.refreshEndpointIfLaunchAgentRestarted()
+                if LLIMKInputController.isScreenCurrentlyLocked() {
+                    self?.pendingRebindAfterUnlock = true
+                    LLIMKInputController.handleDidWakeOrUnlock(triggerRebind: false)
+                } else {
+                    self?.pendingRebindAfterUnlock = false
+                    LLIMKInputController.handleDidWakeOrUnlock(triggerRebind: true)
+                }
+            }
+        )
+        workspaceObservers.append(
+            wsNC.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                ImkServerHost.refreshEndpointIfLaunchAgentRestarted()
+                self?.pendingRebindAfterUnlock = false
+                LLIMKInputController.handleDidWakeOrUnlock(triggerRebind: true)
+            }
+        )
+        workspaceObservers.append(
+            wsNC.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+                ImkServerHost.refreshEndpointIfLaunchAgentRestarted()
+            }
+        )
+
+        let distNC = DistributedNotificationCenter.default()
+        lockObservers.append(
+            distNC.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                self?.pendingRebindAfterUnlock = true
+                LLIMKInputController.handleWillSleepOrLock()
+            }
+        )
+        lockObservers.append(
+            distNC.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                let shouldRebind = self?.pendingRebindAfterUnlock ?? true
+                self?.pendingRebindAfterUnlock = false
+                LLIMKInputController.handleDidWakeOrUnlock(triggerRebind: shouldRebind)
+            }
+        )
 
         // Live-reload config, themes, plugins, and user DB whenever the standalone Preferences app saves
         ipcObserver = LlimeIPC.observeExternalStateDidChange {
@@ -242,9 +341,8 @@ if isPreferencesMode {
     let bundleIdentifier = Bundle.main.bundleIdentifier
         ?? "com.keyling.inputmethod.Keyling"
 
-    let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
+    ImkServerHost.start(connectionName: connectionName, bundleIdentifier: bundleIdentifier)
     let appDelegate = LLIMKAppDelegate()
     NSApplication.shared.delegate = appDelegate
     NSApplication.shared.run()
-    _ = server
 }
