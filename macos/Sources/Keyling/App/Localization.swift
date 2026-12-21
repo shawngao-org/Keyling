@@ -81,7 +81,9 @@ enum L10nKey {
     case labelCandidateLayout
     case layoutHorizontal
     case layoutVertical
+    case labelCandidatesPerPage
     case toggleExpandableGrid
+    case hintExpandCandidates
 
     // General Tab — Punctuation & Pairs
     case secPunctuation
@@ -528,7 +530,9 @@ final class L10n: ObservableObject {
         case .labelCandidateLayout: return "候选词布局"
         case .layoutHorizontal: return "横版"
         case .layoutVertical: return "竖版"
+        case .labelCandidatesPerPage: return "每页候选词数量"
         case .toggleExpandableGrid: return "启用候选词网格展开"
+        case .hintExpandCandidates: return "横版候选框下按 ↓ 方向键可直接展开网格，在首行按 ↑ 收起；也可按 ` 键或自定义快捷键切换。"
 
         case .secPunctuation: return "标点与自动补全"
         case .toggleFullWidthPunct: return "中文模式下使用中文全角标点"
@@ -758,7 +762,9 @@ final class L10n: ObservableObject {
         case .labelCandidateLayout: return "Layout"
         case .layoutHorizontal: return "Horizontal"
         case .layoutVertical: return "Vertical"
+        case .labelCandidatesPerPage: return "Candidates per Page"
         case .toggleExpandableGrid: return "Expandable Candidate Grid"
+        case .hintExpandCandidates: return "Press ↓ in horizontal mode to expand the grid (↑ on top row to collapse), or press ` / your custom expand shortcut."
 
         case .secPunctuation: return "Punctuation & Auto-Pair"
         case .toggleFullWidthPunct: return "Full-Width Punctuation in Chinese Mode"
@@ -988,7 +994,9 @@ final class L10n: ObservableObject {
         case .labelCandidateLayout: return "候補レイアウト"
         case .layoutHorizontal: return "横向き"
         case .layoutVertical: return "縦向き"
+        case .labelCandidatesPerPage: return "1ページの候補数"
         case .toggleExpandableGrid: return "候補グリッド展開を有効にする"
+        case .hintExpandCandidates: return "横表示では ↓ キーでグリッド展開（最上段で ↑ で収納）、または ` キーや設定したショートカットで切替できます。"
 
         case .secPunctuation: return "句読点と自動補完"
         case .toggleFullWidthPunct: return "中国語モードで全角句読点を使う"

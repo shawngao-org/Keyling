@@ -53,6 +53,7 @@ struct UiSnapshotDTO: Codable {
     let all_candidate_count: Int
     let selected_index: Int
     let page: Int
+    let page_size: Int
     let total_pages: Int
     let translation_preview: UiTranslationPreviewDTO?
     let translation_status: String
@@ -163,6 +164,7 @@ struct AppConfigDTO: Codable {
     var auto_pair_enabled: Bool
     var chinese_full_width_punctuation: Bool
     var candidate_orientation: String
+    var candidates_per_page: Int
     var expandable_candidates_enabled: Bool
     var active_theme_id: String
     var fuzzy_pinyin: FuzzyPinyinConfigDTO
@@ -192,6 +194,7 @@ struct AppConfigDTO: Codable {
         auto_pair_enabled: Bool,
         chinese_full_width_punctuation: Bool,
         candidate_orientation: String,
+        candidates_per_page: Int = 6,
         expandable_candidates_enabled: Bool,
         active_theme_id: String,
         fuzzy_pinyin: FuzzyPinyinConfigDTO,
@@ -220,6 +223,7 @@ struct AppConfigDTO: Codable {
         self.auto_pair_enabled = auto_pair_enabled
         self.chinese_full_width_punctuation = chinese_full_width_punctuation
         self.candidate_orientation = candidate_orientation
+        self.candidates_per_page = candidates_per_page
         self.expandable_candidates_enabled = expandable_candidates_enabled
         self.active_theme_id = active_theme_id
         self.fuzzy_pinyin = fuzzy_pinyin
@@ -251,6 +255,7 @@ struct AppConfigDTO: Codable {
         auto_pair_enabled = try c.decode(Bool.self, forKey: .auto_pair_enabled)
         chinese_full_width_punctuation = try c.decode(Bool.self, forKey: .chinese_full_width_punctuation)
         candidate_orientation = try c.decode(String.self, forKey: .candidate_orientation)
+        candidates_per_page = try c.decodeIfPresent(Int.self, forKey: .candidates_per_page) ?? 6
         expandable_candidates_enabled = try c.decode(Bool.self, forKey: .expandable_candidates_enabled)
         active_theme_id = try c.decode(String.self, forKey: .active_theme_id)
         fuzzy_pinyin = try c.decode(FuzzyPinyinConfigDTO.self, forKey: .fuzzy_pinyin)

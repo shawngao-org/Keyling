@@ -1405,13 +1405,41 @@ impl LanguageEngine {
             return Vec::new();
         }
 
+        // Bare `:` in English mode: ALWAYS keep literal `:` as Candidate #1 so pressing Enter,
+        // typing `::`, `:)`, or YAML/Python `:` commits a real English colon, while offering quick emojis as #2..N!
+        if trimmed == ":" {
+            let mut out = Vec::with_capacity(limit);
+            out.push(Candidate {
+                text: raw_input.to_string(),
+                pinyin: ":".to_string(),
+                score: 100.0,
+                kind: CandidateKind::English,
+                bilingual: None,
+            });
+            for (idx, em) in self
+                .emoji
+                .lookup_english(":", true, limit.saturating_sub(1))
+                .into_iter()
+                .enumerate()
+            {
+                out.push(Candidate {
+                    text: em.to_string(),
+                    pinyin: ":".to_string(),
+                    score: 60.0 - (idx as f64) * 0.4 + self.overlay.dynamic_boost(em, now_secs) * 0.3,
+                    kind: CandidateKind::Emoji,
+                    bilingual: None,
+                });
+            }
+            return out;
+        }
+
         // Explicit colon quick-input commands (`:date`, `:date ja`, `:time-de`, `:datetime-fr`, `:timestamp`, `:iso`)
         if trimmed.starts_with(':') {
             let quick = lookup_latin_quick_inputs(trimmed, target_lang, now_secs);
             if !quick.is_empty() {
-                return quick
+                let mut out: Vec<Candidate> = quick
                     .into_iter()
-                    .take(limit)
+                    .take(limit.saturating_sub(1).max(1))
                     .enumerate()
                     .map(|(idx, item)| Candidate {
                         text: item.text,
@@ -1421,14 +1449,24 @@ impl LanguageEngine {
                         bilingual: None,
                     })
                     .collect();
+                if out.len() < limit {
+                    out.push(Candidate {
+                        text: trimmed.to_string(),
+                        pinyin: trimmed.to_ascii_lowercase(),
+                        score: 10.0,
+                        kind: CandidateKind::English,
+                        bilingual: None,
+                    });
+                }
+                return out;
             }
         }
 
         // Explicit `:keyword` or `emoji` lookup in English mode (e.g. `:fire` -> 🔥, `:smile` -> 😄)
-        if trimmed.starts_with(':') || trimmed.eq_ignore_ascii_case("emoji") {
-            let emojis = self.emoji.lookup_english(trimmed, true, limit);
+        if (trimmed.starts_with(':') && trimmed.len() > 1) || trimmed.eq_ignore_ascii_case("emoji") {
+            let emojis = self.emoji.lookup_english(trimmed, true, limit.saturating_sub(1).max(1));
             if !emojis.is_empty() {
-                return emojis
+                let mut out: Vec<Candidate> = emojis
                     .into_iter()
                     .enumerate()
                     .map(|(idx, em)| Candidate {
@@ -1439,6 +1477,16 @@ impl LanguageEngine {
                         bilingual: None,
                     })
                     .collect();
+                if out.len() < limit {
+                    out.push(Candidate {
+                        text: trimmed.to_string(),
+                        pinyin: trimmed.to_ascii_lowercase(),
+                        score: 10.0,
+                        kind: CandidateKind::English,
+                        bilingual: None,
+                    });
+                }
+                return out;
             }
         }
 

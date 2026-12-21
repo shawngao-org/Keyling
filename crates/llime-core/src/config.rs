@@ -26,6 +26,10 @@ fn default_clipboard_max_items() -> usize {
     50
 }
 
+fn default_candidates_per_page() -> usize {
+    6
+}
+
 /// Fully user-customizable shortcut bindings.
 /// Format examples: "Shift", "CapsLock", "Ctrl+Space", "Tab", "Shift+Tab", "Ctrl+T", "Ctrl+.", "Ctrl+Shift+V"
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,7 +51,7 @@ impl Default for ShortcutConfig {
             toggle_target_language: "Tab".to_string(),
             toggle_vocab_bookmark: "Shift+Tab".to_string(),
             toggle_translation_mode: "Ctrl+T".to_string(),
-            toggle_expand_candidates: "Ctrl+E".to_string(),
+            toggle_expand_candidates: "`".to_string(),
             toggle_punctuation: "Ctrl+.".to_string(),
             open_clipboard: default_open_clipboard(),
         }
@@ -111,6 +115,9 @@ pub struct AppConfig {
     pub chinese_full_width_punctuation: bool,
     /// Candidate layout orientation (Horizontal or Vertical).
     pub candidate_orientation: CandidateOrientation,
+    /// Number of candidates displayed per page in normal (non-expanded) mode (3..=9, default 6).
+    #[serde(default = "default_candidates_per_page")]
+    pub candidates_per_page: usize,
     /// Allow macOS-native-style expandable candidate grid (default ON).
     pub expandable_candidates_enabled: bool,
     /// Active theme ID from `llime-theme`.
@@ -165,6 +172,7 @@ impl Default for AppConfig {
             auto_pair_enabled: true,
             chinese_full_width_punctuation: true,
             candidate_orientation: CandidateOrientation::Horizontal,
+            candidates_per_page: default_candidates_per_page(),
             expandable_candidates_enabled: true,
             active_theme_id: "default".to_string(),
             fuzzy_pinyin: FuzzyPinyinConfig::default(),

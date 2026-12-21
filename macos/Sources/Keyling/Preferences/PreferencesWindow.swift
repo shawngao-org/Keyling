@@ -100,6 +100,7 @@ final class PreferencesStore: ObservableObject {
             auto_pair_enabled: true,
             chinese_full_width_punctuation: true,
             candidate_orientation: "horizontal",
+            candidates_per_page: 6,
             expandable_candidates_enabled: true,
             active_theme_id: "default",
             fuzzy_pinyin: FuzzyPinyinConfigDTO(
@@ -114,7 +115,7 @@ final class PreferencesStore: ObservableObject {
                 toggle_target_language: "Tab",
                 toggle_vocab_bookmark: "Shift+Tab",
                 toggle_translation_mode: "Ctrl+T",
-                toggle_expand_candidates: "Ctrl+E",
+                toggle_expand_candidates: "`",
                 toggle_punctuation: "Ctrl+."
             ),
             dict_auto_sync_enabled: true,
@@ -530,8 +531,19 @@ struct PreferencesRootView: View {
                 }
                 .onChange(of: store.config.candidate_orientation) { _ in store.saveConfig() }
 
+                Picker(l10n.t(.labelCandidatesPerPage), selection: $store.config.candidates_per_page) {
+                    ForEach(3...9, id: \.self) { count in
+                        Text("\(count)").tag(count)
+                    }
+                }
+                .onChange(of: store.config.candidates_per_page) { _ in store.saveConfig() }
+
                 Toggle(l10n.t(.toggleExpandableGrid), isOn: $store.config.expandable_candidates_enabled)
                     .onChange(of: store.config.expandable_candidates_enabled) { _ in store.saveConfig() }
+
+                Text(l10n.t(.hintExpandCandidates))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section(l10n.t(.secPunctuation)) {
@@ -687,7 +699,7 @@ struct PreferencesRootView: View {
                         toggle_target_language: "Tab",
                         toggle_vocab_bookmark: "Shift+Tab",
                         toggle_translation_mode: "Ctrl+T",
-                        toggle_expand_candidates: "Ctrl+E",
+                        toggle_expand_candidates: "`",
                         toggle_punctuation: "Ctrl+.",
                         open_clipboard: "Ctrl+Shift+V"
                     )

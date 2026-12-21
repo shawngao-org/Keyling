@@ -477,7 +477,6 @@ struct FlexibleCandidateView: View {
     ) -> some View {
         if snap.expanded {
             // macOS-native-style Expanded Multi-Row Candidate Grid
-            let gridPageSize = max(12, layout.expanded_grid_columns * layout.expanded_grid_max_rows)
             let cols = Array(
                 repeating: GridItem(.flexible(minimum: 64), spacing: layout.candidate_spacing),
                 count: max(2, layout.expanded_grid_columns)
@@ -491,7 +490,7 @@ struct FlexibleCandidateView: View {
                             showIndex: slot.show_index,
                             typo: typo,
                             palette: palette,
-                            onTap: { onSelectCandidate?(snap.page * gridPageSize + idx) }
+                            onTap: { onSelectCandidate?(snap.page * max(1, snap.page_size) + idx) }
                         )
                     }
                 }
@@ -519,7 +518,7 @@ struct FlexibleCandidateView: View {
                         showIndex: slot.show_index,
                         typo: typo,
                         palette: palette,
-                        onTap: { onSelectCandidate?(snap.page * layout.max_candidates_per_page + idx) }
+                        onTap: { onSelectCandidate?(snap.page * max(1, snap.page_size) + idx) }
                     )
                 }
                 if slot.show_expand_button && snap.all_candidate_count > snap.candidates.count {
@@ -547,7 +546,7 @@ struct FlexibleCandidateView: View {
                             showIndex: slot.show_index,
                             typo: typo,
                             palette: palette,
-                            onTap: { onSelectCandidate?(snap.page * layout.max_candidates_per_page + idx) }
+                            onTap: { onSelectCandidate?(snap.page * max(1, snap.page_size) + idx) }
                         )
                     }
                     if slot.show_expand_button && snap.all_candidate_count > snap.candidates.count {

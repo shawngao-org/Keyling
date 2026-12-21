@@ -136,6 +136,7 @@ pub struct UiSnapshot {
     pub all_candidate_count: usize,
     pub selected_index: usize,
     pub page: usize,
+    pub page_size: usize,
     pub total_pages: usize,
     pub translation_preview: Option<UiTranslationPreview>,
     /// One of: "disabled", "ready", "loading", "not_found", "offline_not_found"
@@ -617,7 +618,7 @@ impl ImeRuntime {
             if self.config.expandable_candidates_enabled
                 && ev.matches_binding(&self.config.shortcuts.toggle_expand_candidates)
             {
-                self.expanded = !self.expanded;
+                self.set_expanded(!self.expanded);
                 return self.response(true, None, 0, 0);
             }
 
@@ -708,6 +709,11 @@ impl ImeRuntime {
                         self.move_selection_clamped(cols.max(1));
                     } else if self.config.candidate_orientation == CandidateOrientation::Vertical {
                         self.move_selection_clamped(1);
+                    } else if self.config.expandable_candidates_enabled
+                        && self.active_candidate_total() > self.page_size()
+                    {
+                        // macOS-native horizontal gesture: press Down Arrow to expand candidate grid!
+                        self.set_expanded(true);
                     } else {
                         self.change_page(1);
                     }
@@ -719,8 +725,23 @@ impl ImeRuntime {
                             .themes
                             .get(&self.config.active_theme_id)
                             .layout
-                            .expanded_grid_columns as isize;
-                        self.move_selection_clamped(-cols.max(1));
+                            .expanded_grid_columns
+                            .max(1);
+                        let cur_sel = if self.target_language_focused {
+                            self.selected_target_idx
+                        } else {
+                            self.selected_source_idx
+                        };
+                        let rel_idx = cur_sel % self.page_size();
+                        if self.page == 0
+                            && rel_idx < cols
+                            && self.config.candidate_orientation == CandidateOrientation::Horizontal
+                        {
+                            // Press Up Arrow on top row of expanded grid -> collapse back to compact bar
+                            self.set_expanded(false);
+                        } else {
+                            self.move_selection_clamped(-(cols as isize));
+                        }
                     } else if self.config.candidate_orientation == CandidateOrientation::Vertical {
                         self.move_selection_clamped(-1);
                     } else {
@@ -974,11 +995,11 @@ impl ImeRuntime {
                 self.prev_committed_word.as_deref(),
                 target_opt,
                 now,
-                36,
+                45,
             ),
             InputMode::English => self
                 .engine
-                .query_english_with_target(&self.preedit, target_opt, now, 36),
+                .query_english_with_target(&self.preedit, target_opt, now, 45),
         };
         self.selected_source_idx = 0;
         self.selected_target_idx = 0;
@@ -1001,7 +1022,9 @@ impl ImeRuntime {
             }
             return;
         };
-        if matches!(top.kind, CandidateKind::Emoji | CandidateKind::QuickInput(_)) {
+        if matches!(top.kind, CandidateKind::Emoji | CandidateKind::QuickInput(_))
+            || !top.text.chars().any(|c| c.is_alphanumeric())
+        {
             if let Ok(mut guard) = self.async_translation.lock() {
                 *guard = AsyncTranslationState::Idle;
             }
@@ -1164,7 +1187,9 @@ impl ImeRuntime {
         let Some(cand) = self.source_candidates.get(self.selected_source_idx) else {
             return (None, "disabled".to_string());
         };
-        if matches!(cand.kind, CandidateKind::Emoji | CandidateKind::QuickInput(_)) {
+        if matches!(cand.kind, CandidateKind::Emoji | CandidateKind::QuickInput(_))
+            || !cand.text.chars().any(|c| c.is_alphanumeric())
+        {
             return (None, "disabled".to_string());
         }
 
@@ -1513,9 +1538,20 @@ impl ImeRuntime {
         }
     }
 
+    fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
+        let new_page_size = self.page_size();
+        let cur_sel = if self.target_language_focused {
+            self.selected_target_idx
+        } else {
+            self.selected_source_idx
+        };
+        self.page = cur_sel / new_page_size;
+    }
+
     pub fn toggle_expand_candidates(&mut self) -> UiSnapshot {
         if self.config.expandable_candidates_enabled && !self.preedit.is_empty() {
-            self.expanded = !self.expanded;
+            self.set_expanded(!self.expanded);
         }
         self.snapshot()
     }
@@ -1534,7 +1570,7 @@ impl ImeRuntime {
         if self.expanded {
             (theme.layout.expanded_grid_columns * theme.layout.expanded_grid_max_rows).max(12)
         } else {
-            theme.layout.max_candidates_per_page.max(1)
+            self.config.candidates_per_page.clamp(3, 9)
         }
     }
 
@@ -1656,6 +1692,7 @@ impl ImeRuntime {
             all_candidate_count: all_count,
             selected_index: selected_abs,
             page: self.page,
+            page_size,
             total_pages,
             translation_preview: preview,
             translation_status,
@@ -2479,8 +2516,23 @@ mod tests {
         let r_em = rt.select_candidate_by_index(0);
         assert!(r_em.commit_text.is_some());
 
-        // 4. Emoji in English mode via `:fire` -> `🔥`
+        // 4. Bare `:` in English mode commits literal `:` on Enter and `::` on double colon,
+        //    while keeping emojis selectable as #2+ and `:fire` -> `🔥` as #1!
         rt.handle_key(&key_special("Shift", false, false));
+        let r_colon = rt.handle_key(&key_char(":"));
+        assert!(r_colon.handled);
+        assert_eq!(r_colon.snapshot.candidates[0].text, ":");
+        assert_eq!(r_colon.snapshot.translation_status, "disabled");
+        assert!(r_colon.snapshot.candidates.len() >= 2);
+        let r_enter = rt.handle_key(&key_special("Return", false, false));
+        assert_eq!(r_enter.commit_text.as_deref(), Some(":"));
+
+        // Double colon `::` commits literal `::` instead of emoji + colon
+        rt.handle_key(&key_char(":"));
+        let r_double = rt.handle_key(&key_char(":"));
+        assert_eq!(r_double.commit_text.as_deref(), Some("::"));
+
+        // Explicit `:fire` -> `🔥` still works as #1
         for ch in ":fire".chars() {
             let r = rt.handle_key(&key_char(&ch.to_string()));
             assert!(r.handled);
@@ -2655,5 +2707,44 @@ mod tests {
         disabled_cfg.clipboard_history_enabled = false;
         rt.update_config(disabled_cfg);
         assert!(rt.record_clipboard("text", "ignored", "", "Test").is_empty());
+    }
+
+    #[test]
+    fn candidates_per_page_and_down_arrow_or_backtick_expand_work() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.candidates_per_page = 4;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // Single consonant `s` yields plenty of candidates (> 4)
+        rt.handle_key(&key_char("s"));
+        let s1 = rt.snapshot();
+        assert_eq!(s1.page_size, 4);
+        assert_eq!(s1.candidates.len(), 4);
+        assert!(!s1.expanded);
+
+        // Press Down Arrow in horizontal mode -> immediately expands candidate grid
+        let r_down = rt.handle_key(&key_special("Down", false, false));
+        assert!(r_down.snapshot.expanded);
+        assert!(r_down.snapshot.candidates.len() > 4);
+
+        // Press Up Arrow while on row 0 -> collapses back to compact bar
+        let r_up = rt.handle_key(&key_special("Up", false, false));
+        assert!(!r_up.snapshot.expanded);
+        assert_eq!(r_up.snapshot.candidates.len(), 4);
+
+        // Default backtick shortcut `` ` `` toggles expand/collapse cleanly
+        let r_bt_on = rt.handle_key(&key_char("`"));
+        assert!(r_bt_on.snapshot.expanded);
+        let r_bt_off = rt.handle_key(&key_char("`"));
+        assert!(!r_bt_off.snapshot.expanded);
+
+        // Reconfigure candidates_per_page to 9 and verify snapshot respects it
+        let mut cfg9 = rt.config.clone();
+        cfg9.candidates_per_page = 9;
+        rt.update_config(cfg9);
+        let s9 = rt.snapshot();
+        assert_eq!(s9.page_size, 9);
+        assert_eq!(s9.candidates.len(), 9.min(s9.all_candidate_count));
     }
 }

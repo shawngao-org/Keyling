@@ -77,7 +77,7 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 | Bookmark / unbookmark word | `Shift+Tab` | `Shift+Tab` |
 | Move selection / edit preedit | `←` / `→` (`←` at index 0 moves caret into Pinyin) | `←` / `→` |
 | Page navigation | `-` / `=` or `,` / `.` | `-` / `=` |
-| Expand / collapse grid | `Ctrl+E` | `Ctrl+E` |
+| Expand / collapse grid | `↓` (horizontal) / `` ` `` | `↓` (horizontal) / `` ` `` |
 | Switch ZH / EN mode | Tap `Shift` | Tap `Shift` |
 | Switch Traditional / AI mode | `Ctrl+T` | `Ctrl+T` |
 | Toggle punctuation width | `Ctrl+.` | `Ctrl+.` |
