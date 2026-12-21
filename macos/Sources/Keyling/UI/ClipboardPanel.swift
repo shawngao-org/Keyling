@@ -169,6 +169,9 @@ final class ClipboardPanelManager {
         hostingView = FirstMouseHostingView(rootView: ClipboardHistoryPanelView(model: viewModel))
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        hostingView.sizingOptions = []
+        hostingView.translatesAutoresizingMaskIntoConstraints = true
+        hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
 
         viewModel.onPaste = { [weak self] item in
@@ -216,6 +219,8 @@ final class ClipboardPanelManager {
         let anchor = resolveAnchorRect(client: client)
         let origin = computeOrigin(anchor: anchor, panelSize: panelSize)
         panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
+        hostingView.frame = NSRect(origin: .zero, size: panelSize)
+        hostingView.layoutSubtreeIfNeeded()
         panel.contentView?.layer?.cornerRadius = CGFloat(cornerRadius)
         panel.contentView?.layer?.masksToBounds = true
         panel.invalidateShadow()
@@ -414,23 +419,15 @@ final class ClipboardPanelManager {
     }
 
     private func resolveAnchorRect(client: Any?) -> NSRect {
-        if let textInput = client as? IMKTextInput {
-            var rect = NSRect.zero
-            _ = textInput.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-            if rect == .zero {
-                var actual = NSRange(location: 0, length: 0)
-                rect = textInput.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: &actual)
-            }
-            if rect != .zero {
-                return rect
-            }
+        if let resolved = CandidateWindowManager.resolveValidAnchorRect(from: client) {
+            return resolved
         }
         let mouse = NSEvent.mouseLocation
         return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
     }
 
     private func computeOrigin(anchor: NSRect, panelSize: NSSize) -> NSPoint {
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor.origin) }) ?? NSScreen.main
+        let screen = CandidateWindowManager.screenFor(anchor: anchor)
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var x = anchor.origin.x
         var y = anchor.origin.y - panelSize.height - 8

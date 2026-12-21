@@ -91,6 +91,10 @@ struct VibrancyBackgroundView: NSViewRepresentable {
         configure(nsView)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSVisualEffectView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
     private func configure(_ view: NSVisualEffectView) {
         switch vibrancy {
         case "hud_window":
@@ -108,23 +112,17 @@ struct VibrancyBackgroundView: NSViewRepresentable {
     }
 }
 
-// MARK: - Observable State for SwiftUI Candidate Panel
-
-final class CandidateViewModel: ObservableObject {
-    @Published var snapshot: UiSnapshotDTO?
-    @Published var theme: ThemeDefinitionDTO?
-    var onSelectCandidate: ((Int) -> Void)?
-    var onToggleExpand: (() -> Void)?
-}
-
 // MARK: - Flexible Declarative Slot-Based Candidate Window View
 
 struct FlexibleCandidateView: View {
-    @ObservedObject var model: CandidateViewModel
+    let snapshot: UiSnapshotDTO?
+    let theme: ThemeDefinitionDTO?
+    let onSelectCandidate: ((Int) -> Void)?
+    let onToggleExpand: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let snap = model.snapshot, let theme = model.theme, snap.visible {
+        if let snap = snapshot, let theme = theme, snap.visible {
             let palette = (colorScheme == .dark) ? theme.tokens.dark : theme.tokens.light
             let layout = theme.layout
             let typo = theme.typography
@@ -458,7 +456,7 @@ struct FlexibleCandidateView: View {
                             showIndex: slot.show_index,
                             typo: typo,
                             palette: palette,
-                            onTap: { model.onSelectCandidate?(snap.page * gridPageSize + idx) }
+                            onTap: { onSelectCandidate?(snap.page * gridPageSize + idx) }
                         )
                     }
                 }
@@ -473,7 +471,7 @@ struct FlexibleCandidateView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .contentShape(Rectangle())
-                            .overlay(FirstMouseClickOverlay { model.onToggleExpand?() })
+                            .overlay(FirstMouseClickOverlay { onToggleExpand?() })
                     }
                 }
             }
@@ -486,7 +484,7 @@ struct FlexibleCandidateView: View {
                         showIndex: slot.show_index,
                         typo: typo,
                         palette: palette,
-                        onTap: { model.onSelectCandidate?(snap.page * layout.max_candidates_per_page + idx) }
+                        onTap: { onSelectCandidate?(snap.page * layout.max_candidates_per_page + idx) }
                     )
                 }
                 if slot.show_expand_button && snap.all_candidate_count > snap.candidates.count {
@@ -501,7 +499,7 @@ struct FlexibleCandidateView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .contentShape(Rectangle())
-                    .overlay(FirstMouseClickOverlay { model.onToggleExpand?() })
+                    .overlay(FirstMouseClickOverlay { onToggleExpand?() })
                 }
             }
         } else {
@@ -514,7 +512,7 @@ struct FlexibleCandidateView: View {
                             showIndex: slot.show_index,
                             typo: typo,
                             palette: palette,
-                            onTap: { model.onSelectCandidate?(snap.page * layout.max_candidates_per_page + idx) }
+                            onTap: { onSelectCandidate?(snap.page * layout.max_candidates_per_page + idx) }
                         )
                     }
                     if slot.show_expand_button && snap.all_candidate_count > snap.candidates.count {
@@ -524,7 +522,7 @@ struct FlexibleCandidateView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 4)
                             .contentShape(Rectangle())
-                            .overlay(FirstMouseClickOverlay { model.onToggleExpand?() })
+                            .overlay(FirstMouseClickOverlay { onToggleExpand?() })
                             .help(snap.input_mode == "english" ? "Show more candidates" : "展开更多候选词")
                     }
                 }
@@ -804,10 +802,18 @@ struct FirstMouseClickOverlay: NSViewRepresentable {
     func updateNSView(_ nsView: FirstMouseClickNSView, context: Context) {
         nsView.onClick = onClick
     }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FirstMouseClickNSView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
 }
 
 final class FirstMouseClickNSView: NSView {
     var onClick: (() -> Void)?
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }

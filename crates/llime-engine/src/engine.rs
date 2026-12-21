@@ -725,7 +725,7 @@ impl LanguageEngine {
                 let score = if item.top_priority {
                     top_s.max(40.0) + 14.0 - (idx as f64) * 0.12
                 } else {
-                    top_s - 0.15 - (idx as f64) * 0.08
+                    top_s - 0.02 - (idx as f64) * 0.005
                 };
                 scored.entry(item.text.clone()).or_insert(Candidate {
                     text: item.text,
@@ -984,7 +984,7 @@ impl LanguageEngine {
                 let score = if item.top_priority {
                     top_s.max(40.0) + 14.0 - (idx as f64) * 0.12
                 } else {
-                    top_s - 0.15 - (idx as f64) * 0.08
+                    top_s - 0.02 - (idx as f64) * 0.005
                 };
                 scored.entry(item.text.clone()).or_insert(Candidate {
                     text: item.text,
