@@ -572,7 +572,9 @@ impl ImeRuntime {
         self.status_toast = None;
 
         // 1. Global shortcuts (always evaluated first, customizable)
-        if ev.matches_binding(&self.config.shortcuts.switch_language) {
+        if self.config.enable_english_mode
+            && ev.matches_binding(&self.config.shortcuts.switch_language)
+        {
             return self.handle_switch_language();
         }
         if ev.matches_binding(&self.config.shortcuts.toggle_translation_mode) {
@@ -1777,12 +1779,16 @@ impl ImeRuntime {
 
     pub fn update_config(&mut self, mut new_cfg: AppConfig) {
         new_cfg.candidates_per_page = new_cfg.candidates_per_page.clamp(3, 9);
+        let disabling_english_mode = !new_cfg.enable_english_mode;
+        if disabling_english_mode {
+            new_cfg.input_mode = InputMode::Chinese;
+        }
         self.translator.set_network_enabled(new_cfg.network_enabled);
-        let disabling_en_cands = new_cfg.input_mode == InputMode::English
-            && !new_cfg.enable_english_candidates
-            && !self.preedit.is_empty();
+        let should_reset_en_preedit = !self.preedit.is_empty()
+            && ((disabling_english_mode && self.config.input_mode == InputMode::English)
+                || (new_cfg.input_mode == InputMode::English && !new_cfg.enable_english_candidates));
         self.config = new_cfg;
-        if disabling_en_cands {
+        if should_reset_en_preedit {
             self.reset_composition();
         }
         if let Some(ref p) = self.config_path {
@@ -1906,14 +1912,19 @@ impl ImeRuntime {
         if let Some(ref cfg_path) = self.config_path {
             let mut new_cfg = AppConfig::load_or_default(cfg_path);
             // Preserve the live IMK typing session's ZH/EN mode (toggled in-memory via Shift)
-            // so editing settings in the standalone Preferences app never resets the user's mode.
-            new_cfg.input_mode = live_input_mode;
+            // unless English input mode has been explicitly disabled (force Chinese).
+            new_cfg.input_mode = if new_cfg.enable_english_mode {
+                live_input_mode
+            } else {
+                InputMode::Chinese
+            };
             self.translator.set_network_enabled(new_cfg.network_enabled);
-            let disabling_en_cands = new_cfg.input_mode == InputMode::English
-                && !new_cfg.enable_english_candidates
-                && !self.preedit.is_empty();
+            let should_reset_preedit = !self.preedit.is_empty()
+                && ((!new_cfg.enable_english_mode && live_input_mode == InputMode::English)
+                    || (new_cfg.input_mode == InputMode::English
+                        && !new_cfg.enable_english_candidates));
             self.config = new_cfg;
-            if disabling_en_cands {
+            if should_reset_preedit {
                 self.reset_composition();
             }
         }
@@ -2834,5 +2845,41 @@ mod tests {
         assert_eq!(s9.grid_columns, 9);
         assert_eq!(s9.candidates.len(), 9.min(s9.all_candidate_count));
         assert!(s9.candidates.iter().all(|c| c.index <= 9));
+    }
+
+    #[test]
+    fn disabling_english_mode_forces_chinese_and_ignores_switch_shortcut() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.input_mode = InputMode::English;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+        assert_eq!(rt.config.input_mode, InputMode::English);
+
+        // Turn off English input mode -> immediately forces Chinese mode
+        let mut zh_only = rt.config.clone();
+        zh_only.enable_english_mode = false;
+        rt.update_config(zh_only);
+        assert_eq!(rt.config.input_mode, InputMode::Chinese);
+
+        // Shift tap must NOT be intercepted and must NOT toggle into English
+        let r_shift = rt.handle_key(&key_special("Shift", false, false));
+        assert!(!r_shift.handled);
+        assert_eq!(rt.config.input_mode, InputMode::Chinese);
+        assert!(r_shift.snapshot.status_toast.is_none());
+
+        // Custom switch shortcut (e.g. Ctrl+Space) is also passed through untouched
+        let mut custom_cfg = rt.config.clone();
+        custom_cfg.shortcuts.switch_language = "Ctrl+Space".to_string();
+        rt.update_config(custom_cfg);
+        let r_cs = rt.handle_key(&key_special("Space", false, true));
+        assert!(!r_cs.handled);
+        assert_eq!(rt.config.input_mode, InputMode::Chinese);
+
+        // Normal Chinese typing continues working seamlessly
+        for ch in "zhongguo".chars() {
+            let r = rt.handle_key(&key_char(&ch.to_string()));
+            assert!(r.handled);
+        }
+        assert_eq!(rt.snapshot().candidates[0].text, "中国");
     }
 }

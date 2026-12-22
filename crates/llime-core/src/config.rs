@@ -89,6 +89,11 @@ pub struct AppConfig {
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
     pub input_mode: InputMode,
+    /// Enable built-in English input mode & ZH/EN mode-switch shortcut listening (default ON).
+    /// When OFF, Keyling stays strictly in Chinese mode and stops listening to the switch shortcut
+    /// (useful on macOS versions where the built-in ABC input source cannot be removed).
+    #[serde(default = "default_true")]
+    pub enable_english_mode: bool,
     /// Target learning/translation language when typing Chinese (e.g. "en", "ja", "ko", "fr", "de", "es", "none").
     pub learning_target_lang: String,
     /// Target translation language when typing English (e.g. "zh-CN", "ja", "ko", "fr", "de", "es", "none").
@@ -169,6 +174,7 @@ impl Default for AppConfig {
         Self {
             ui_language: default_ui_language(),
             input_mode: InputMode::Chinese,
+            enable_english_mode: true,
             learning_target_lang: "en".to_string(),
             english_target_lang: "zh-CN".to_string(),
             enable_english_candidates: true,
@@ -224,6 +230,9 @@ impl AppConfig {
         if let Ok(text) = std::fs::read_to_string(path) {
             if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
                 cfg.candidates_per_page = cfg.candidates_per_page.clamp(3, 9);
+                if !cfg.enable_english_mode {
+                    cfg.input_mode = InputMode::Chinese;
+                }
                 return cfg;
             }
         }
@@ -266,10 +275,12 @@ mod tests {
         // Legacy JSON without `enable_bergamot_offline` or update fields defaults safely
         let mut val2 = serde_json::to_value(&en_cfg).unwrap();
         val2.as_object_mut().unwrap().remove("enable_bergamot_offline");
+        val2.as_object_mut().unwrap().remove("enable_english_mode");
         val2.as_object_mut().unwrap().remove("auto_check_updates");
         val2.as_object_mut().unwrap().remove("update_suppress_popups");
         let parsed2: AppConfig = serde_json::from_value(val2).unwrap();
         assert!(!parsed2.enable_bergamot_offline);
+        assert!(parsed2.enable_english_mode);
         assert!(parsed2.auto_check_updates);
         assert!(!parsed2.update_suppress_popups);
     }
