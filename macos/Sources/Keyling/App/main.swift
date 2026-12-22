@@ -195,11 +195,15 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
         ipcObserver = LlimeIPC.observeExternalStateDidChange {
             LlimeBridge.shared.reloadFromDisk()
             ThemeImageCache.shared.clear()
+            ModifierTapCoordinator.shared.refreshForConfigChange()
             if let cfg = LlimeBridge.shared.getConfig() {
+                if !cfg.enable_english_mode {
+                    LLIMKInputController.clearProgrammaticModeState()
+                }
                 if !cfg.enable_bergamot_offline || !BergamotOfflineTranslator.shared.inspectStatus().hasAnyModel {
                     BergamotOfflineTranslator.shared.unloadEngine()
                 }
-                if cfg.input_mode == "english" && !cfg.enable_english_candidates {
+                if !cfg.enable_english_mode || (cfg.input_mode == "english" && !cfg.enable_english_candidates) {
                     CandidateWindowManager.shared.hide()
                 }
             }

@@ -648,6 +648,18 @@ struct PreferencesRootView: View {
             }
 
             Section(l10n.t(.secPinyin)) {
+                Toggle(l10n.t(.toggleEnableEnglishMode), isOn: $store.config.enable_english_mode)
+                    .onChange(of: store.config.enable_english_mode) { enabled in
+                        if !enabled {
+                            store.config.input_mode = "chinese"
+                        }
+                        store.saveConfig()
+                    }
+
+                Text(l10n.t(.hintEnableEnglishMode))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
                 Picker(l10n.t(.labelPinyinScheme), selection: $store.config.pinyin_scheme) {
                     Text(l10n.t(.schemeFullPinyin)).tag("full_pinyin")
                     Text(l10n.t(.schemeXiaohe)).tag("xiaohe")
@@ -863,9 +875,11 @@ struct PreferencesRootView: View {
                     Text(l10n.t(.langRu)).tag("ru")
                     Text(l10n.t(.langOff)).tag("none")
                 }
+                .disabled(!store.config.enable_english_mode)
                 .onChange(of: store.config.english_target_lang) { _ in store.saveConfig() }
 
                 Toggle(l10n.t(.toggleEnglishCandidates), isOn: $store.config.enable_english_candidates)
+                    .disabled(!store.config.enable_english_mode)
                     .onChange(of: store.config.enable_english_candidates) { _ in store.saveConfig() }
 
                 Picker(l10n.t(.labelTranslationMode), selection: $store.config.translation_mode) {
@@ -969,6 +983,12 @@ struct PreferencesRootView: View {
         Form {
             Section(l10n.t(.secShortcuts)) {
                 TextField(l10n.t(.shortcutSwitchLanguage), text: $store.config.shortcuts.switch_language)
+                    .disabled(!store.config.enable_english_mode)
+                if !store.config.enable_english_mode {
+                    Text(l10n.t(.hintSwitchShortcutDisabled))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
                 TextField(l10n.t(.shortcutToggleTarget), text: $store.config.shortcuts.toggle_target_language)
                 TextField(l10n.t(.shortcutToggleVocab), text: $store.config.shortcuts.toggle_vocab_bookmark)
                 TextField(l10n.t(.shortcutToggleTranslationMode), text: $store.config.shortcuts.toggle_translation_mode)

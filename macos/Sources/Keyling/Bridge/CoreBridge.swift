@@ -153,6 +153,7 @@ struct ClipboardItemDTO: Codable, Identifiable, Equatable {
 struct AppConfigDTO: Codable {
     var ui_language: String
     var input_mode: String
+    var enable_english_mode: Bool
     var learning_target_lang: String
     var english_target_lang: String
     var enable_english_candidates: Bool
@@ -186,6 +187,7 @@ struct AppConfigDTO: Codable {
     init(
         ui_language: String = "system",
         input_mode: String,
+        enable_english_mode: Bool = true,
         learning_target_lang: String,
         english_target_lang: String,
         enable_english_candidates: Bool,
@@ -218,6 +220,7 @@ struct AppConfigDTO: Codable {
     ) {
         self.ui_language = ui_language
         self.input_mode = input_mode
+        self.enable_english_mode = enable_english_mode
         self.learning_target_lang = learning_target_lang
         self.english_target_lang = english_target_lang
         self.enable_english_candidates = enable_english_candidates
@@ -253,6 +256,7 @@ struct AppConfigDTO: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ui_language = try c.decodeIfPresent(String.self, forKey: .ui_language) ?? "system"
         input_mode = try c.decode(String.self, forKey: .input_mode)
+        enable_english_mode = try c.decodeIfPresent(Bool.self, forKey: .enable_english_mode) ?? true
         learning_target_lang = try c.decode(String.self, forKey: .learning_target_lang)
         english_target_lang = try c.decodeIfPresent(String.self, forKey: .english_target_lang) ?? "zh-CN"
         enable_english_candidates = try c.decodeIfPresent(Bool.self, forKey: .enable_english_candidates) ?? true

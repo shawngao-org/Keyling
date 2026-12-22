@@ -306,6 +306,11 @@ enum L10nKey {
     case updatePromptHeading
     case updateNoNotes
     case updateBannerTitle
+
+    // English Input Mode Toggle
+    case toggleEnableEnglishMode
+    case hintEnableEnglishMode
+    case hintSwitchShortcutDisabled
 }
 
 final class L10n: ObservableObject {
@@ -794,6 +799,10 @@ final class L10n: ObservableObject {
         case .updatePromptHeading: return "发现 Keyling 新版本"
         case .updateNoNotes: return "暂无详细更新说明，可前往 GitHub Release 页面查看。"
         case .updateBannerTitle: return "发现新版本"
+
+        case .toggleEnableEnglishMode: return "启用内置英文输入模式"
+        case .hintEnableEnglishMode: return "若系统无法移除自带英文（ABC）输入法，可关闭此项：Keyling 将仅保留中文输入，并彻底停止监听中/英文切换快捷键（如 Shift）。"
+        case .hintSwitchShortcutDisabled: return "已关闭内置英文输入模式，当前不监听此快捷键。"
         }
     }
 
@@ -1056,6 +1065,10 @@ final class L10n: ObservableObject {
         case .updatePromptHeading: return "A New Version of Keyling Is Available"
         case .updateNoNotes: return "No release notes provided. Open GitHub Releases for details."
         case .updateBannerTitle: return "Update Available"
+
+        case .toggleEnableEnglishMode: return "Enable Built-in English Input Mode"
+        case .hintEnableEnglishMode: return "Turn off if macOS keeps the built-in ABC keyboard: Keyling stays strictly in Chinese mode and stops listening to the mode-switch shortcut (e.g. Shift)."
+        case .hintSwitchShortcutDisabled: return "Built-in English input mode is off; this shortcut is not monitored."
         }
     }
 
@@ -1318,6 +1331,10 @@ final class L10n: ObservableObject {
         case .updatePromptHeading: return "Keyling の新バージョンがあります"
         case .updateNoNotes: return "リリースノートはありません。GitHub Release ページでご確認ください。"
         case .updateBannerTitle: return "新しいバージョン"
+
+        case .toggleEnableEnglishMode: return "内蔵の英語入力モードを有効にする"
+        case .hintEnableEnglishMode: return "macOS 標準の ABC 入力ソースを削除できない場合はオフにしてください。Keyling は中国語専用となり、英中切替ショートカット（Shift など）の監視も完全に停止します。"
+        case .hintSwitchShortcutDisabled: return "英語入力モードがオフのため、このショートカットは監視されません。"
         }
     }
 }

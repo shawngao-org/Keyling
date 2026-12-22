@@ -153,10 +153,21 @@ final class ModifierTapCoordinator {
         refreshMonitoringState(reason: "deactivateServer")
     }
 
+    static func isEnglishModeEnabled() -> Bool {
+        LlimeBridge.shared.getConfig()?.enable_english_mode ?? true
+    }
+
+    func refreshForConfigChange() {
+        refreshMonitoringState(reason: "configChanged")
+    }
+
     private func refreshMonitoringState(reason: String) {
-        guard Self.isKeylingCurrentlySelectedInTIS() else {
+        // When English input mode is disabled, stop listening for mode-switch modifier keys completely (0% CPU).
+        guard Self.isEnglishModeEnabled(), Self.isKeylingCurrentlySelectedInTIS() else {
             stopFallbackPollTimer()
             removeGlobalMonitor()
+            shiftDownAlone = false
+            shiftDownTimestamp = 0
             lastFlags = []
             return
         }
@@ -194,6 +205,7 @@ final class ModifierTapCoordinator {
     }
 
     func handleIMKFlagsChanged(_ event: NSEvent, controller: LLIMKInputController, client sender: Any?) {
+        guard Self.isEnglishModeEnabled() else { return }
         activeController = controller
         lastKnownController = controller
         if !Self.isFrontmostNonForwardingApp() && !clientForwardsFlagsChanged {
@@ -214,7 +226,9 @@ final class ModifierTapCoordinator {
         guard globalMonitor == nil else { return }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             DispatchQueue.main.async {
-                guard let self = self, Self.isKeylingCurrentlySelectedInTIS() else { return }
+                guard let self = self,
+                      Self.isEnglishModeEnabled(),
+                      Self.isKeylingCurrentlySelectedInTIS() else { return }
                 let flags = event.modifierFlags.intersection(Self.trackedMask)
                 self.processFlagsTransition(
                     flags: flags,
@@ -250,7 +264,7 @@ final class ModifierTapCoordinator {
     }
 
     private func pollHardwareFlags() {
-        guard Self.isKeylingCurrentlySelectedInTIS() else {
+        guard Self.isEnglishModeEnabled(), Self.isKeylingCurrentlySelectedInTIS() else {
             stopFallbackPollTimer()
             removeGlobalMonitor()
             return

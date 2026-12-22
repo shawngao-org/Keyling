@@ -62,6 +62,13 @@ final class LLIMKInputController: IMKInputController {
             // Otherwise, the user explicitly picked Keyling.zh or Keyling.en from macOS system UI / CapsLock!
             expectedProgrammaticModeId = nil
             guard var cfg = LlimeBridge.shared.getConfig() else { return }
+            if !cfg.enable_english_mode {
+                if cfg.input_mode != "chinese" {
+                    cfg.input_mode = "chinese"
+                    LlimeBridge.shared.updateConfig(cfg)
+                }
+                return
+            }
             let targetMode = liveId.hasSuffix(".en") ? "english" : "chinese"
             if cfg.input_mode != targetMode {
                 ImkDiagLog.log("TIS external user switch -> \(targetMode) (\(liveId))")
@@ -87,6 +94,10 @@ final class LLIMKInputController: IMKInputController {
         return true
     }
 
+    static func clearProgrammaticModeState() {
+        expectedProgrammaticModeId = nil
+    }
+
     /// Called by `LLIMKAppDelegate` right before macOS sleeps or locks the screen.
     static func handleWillSleepOrLock() {
         ImkDiagLog.log("handleWillSleepOrLock")
@@ -108,7 +119,7 @@ final class LLIMKInputController: IMKInputController {
            expectedProgrammaticModeId == nil {
             lastObservedSystemModeId = liveSysId
             if var cfg = LlimeBridge.shared.getConfig() {
-                let targetMode = liveSysId.hasSuffix(".en") ? "english" : "chinese"
+                let targetMode = (cfg.enable_english_mode && liveSysId.hasSuffix(".en")) ? "english" : "chinese"
                 if cfg.input_mode != targetMode {
                     cfg.input_mode = targetMode
                     LlimeBridge.shared.updateConfig(cfg)
@@ -211,8 +222,13 @@ final class LLIMKInputController: IMKInputController {
     }
 
     override func recognizedEvents(_ sender: Any!) -> Int {
-        let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
-        return Int(mask.rawValue)
+        // When built-in English mode is disabled, do NOT register for `.flagsChanged` at all so
+        // macOS / Electron / Termius handle Caps Lock (`中/英`) & Shift completely natively with zero IMK interception!
+        if bridge.getConfig()?.enable_english_mode ?? true {
+            let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
+            return Int(mask.rawValue)
+        }
+        return Int(NSEvent.EventTypeMask.keyDown.rawValue)
     }
 
     override func activateServer(_ sender: Any!) {
@@ -234,7 +250,7 @@ final class LLIMKInputController: IMKInputController {
                liveSysId.hasPrefix("com.keyling.inputmethod.Keyling.") {
                 Self.lastObservedSystemModeId = liveSysId
                 if var cfg = bridge.getConfig() {
-                    let targetMode = liveSysId.hasSuffix(".en") ? "english" : "chinese"
+                    let targetMode = (cfg.enable_english_mode && liveSysId.hasSuffix(".en")) ? "english" : "chinese"
                     if cfg.input_mode != targetMode {
                         cfg.input_mode = targetMode
                         bridge.updateConfig(cfg)
@@ -260,7 +276,9 @@ final class LLIMKInputController: IMKInputController {
 
         if SecureInputDetector.shared.shouldBypassForPasswordInput(client: lastClient) {
             clearActiveCompositionForSecureInput(client: lastClient)
-        } else if !Self.isQtNonSubmodeSwitchingClient(bundleId: clientBid), let cfg = bridge.getConfig() {
+        } else if !Self.isQtNonSubmodeSwitchingClient(bundleId: clientBid),
+                  let cfg = bridge.getConfig(),
+                  cfg.enable_english_mode {
             let expectedModeId = (cfg.input_mode == "english")
                 ? "com.keyling.inputmethod.Keyling.en"
                 : "com.keyling.inputmethod.Keyling.zh"
@@ -305,6 +323,16 @@ final class LLIMKInputController: IMKInputController {
         guard modeId != prevObserved else { return }
 
         guard var cfg = bridge.getConfig() else { return }
+        if !cfg.enable_english_mode {
+            if cfg.input_mode != "chinese" {
+                cfg.input_mode = "chinese"
+                bridge.updateConfig(cfg)
+            }
+            if modeId.hasSuffix(".en") {
+                syncSystemInputMode(mode: "chinese", client: sender ?? lastClient)
+            }
+            return
+        }
         if modeId.hasSuffix(".en") && cfg.input_mode != "english" {
             ImkDiagLog.log("setValue external switch -> english (\(modeId)) client=\(clientBid)")
             cfg.input_mode = "english"
@@ -397,7 +425,9 @@ final class LLIMKInputController: IMKInputController {
         }
 
         if event.type == .flagsChanged {
-            ModifierTapCoordinator.shared.handleIMKFlagsChanged(event, controller: self, client: sender)
+            if bridge.getConfig()?.enable_english_mode ?? true {
+                ModifierTapCoordinator.shared.handleIMKFlagsChanged(event, controller: self, client: sender)
+            }
             // Always return `false` for `.flagsChanged` so host apps (especially WeChat/Qt/Electron)
             // always receive the matching Shift-up event and never get stuck with Shift held down.
             return false
@@ -595,8 +625,10 @@ final class LLIMKInputController: IMKInputController {
             panel.update(snapshot: resp.snapshot, theme: theme, client: effectiveClient, anchorMoved: didCommit)
         }
 
-        // Keep macOS top menu bar icon (MenuIconZh.pdf vs MenuIconEn.pdf) synchronized with in-session Shift/CapsLock toggles
-        syncSystemInputMode(mode: resp.snapshot.input_mode, client: effectiveClient)
+        // Keep macOS top menu bar icon (MenuIconZh.pdf vs MenuIconEn.pdf) synchronized ONLY when built-in English mode is enabled
+        if bridge.getConfig()?.enable_english_mode ?? true {
+            syncSystemInputMode(mode: resp.snapshot.input_mode, client: effectiveClient)
+        }
 
         // If exact local dictionary missed a word/sentence, check local on-device neural MT:
         // 1. Mozilla Bergamot WASM offline NMT (when enabled by user & model pair installed; works on macOS 13–26!)
@@ -673,17 +705,20 @@ final class LLIMKInputController: IMKInputController {
         let l10n = L10n.shared
         l10n.apply(setting: cfg?.ui_language)
 
-        let modeTitle = (cfg?.input_mode == "english") ? l10n.t(.menuModeEn) : l10n.t(.menuModeZh)
-        let modeItem = NSMenuItem(title: modeTitle, action: #selector(toggleInputModeMenu(_:)), keyEquivalent: "")
-        modeItem.target = self
-        menu.addItem(modeItem)
+        let englishModeEnabled = cfg?.enable_english_mode ?? true
+        if englishModeEnabled {
+            let modeTitle = (cfg?.input_mode == "english") ? l10n.t(.menuModeEn) : l10n.t(.menuModeZh)
+            let modeItem = NSMenuItem(title: modeTitle, action: #selector(toggleInputModeMenu(_:)), keyEquivalent: "")
+            modeItem.target = self
+            menu.addItem(modeItem)
 
-        let enCandEnabled = cfg?.enable_english_candidates ?? true
-        let enCandTitle = enCandEnabled ? l10n.t(.menuEnCandOn) : l10n.t(.menuEnCandOff)
-        let enCandItem = NSMenuItem(title: enCandTitle, action: #selector(toggleEnglishCandidatesMenu(_:)), keyEquivalent: "")
-        enCandItem.target = self
-        enCandItem.state = enCandEnabled ? .on : .off
-        menu.addItem(enCandItem)
+            let enCandEnabled = cfg?.enable_english_candidates ?? true
+            let enCandTitle = enCandEnabled ? l10n.t(.menuEnCandOn) : l10n.t(.menuEnCandOff)
+            let enCandItem = NSMenuItem(title: enCandTitle, action: #selector(toggleEnglishCandidatesMenu(_:)), keyEquivalent: "")
+            enCandItem.target = self
+            enCandItem.state = enCandEnabled ? .on : .off
+            menu.addItem(enCandItem)
+        }
 
         let trTitle = (cfg?.translation_mode == "ai") ? l10n.t(.menuTransAi) : l10n.t(.menuTransTrad)
         let trItem = NSMenuItem(title: trTitle, action: #selector(toggleTranslationModeMenu(_:)), keyEquivalent: "")
@@ -776,6 +811,22 @@ final class LLIMKInputController: IMKInputController {
     }
 
     private func syncSystemInputMode(mode: String, client sender: Any?) {
+        // When built-in English mode is disabled, never call `selectMode` or hold programmatic mode expectations
+        // (unless recovering from a stray `Keyling.en` sub-mode) so macOS native Caps Lock / ABC switching is untouched.
+        if bridge.getConfig()?.enable_english_mode == false {
+            Self.expectedProgrammaticModeId = nil
+            if Self.currentSystemInputSourceId() == "com.keyling.inputmethod.Keyling.en" {
+                let capturedClient = sender ?? self.client() ?? self.lastClient
+                DispatchQueue.main.async { [weak self] in
+                    let rawClient: Any? = capturedClient ?? self?.client() ?? self?.lastClient
+                    if let textInput = rawClient as? IMKTextInput {
+                        textInput.selectMode("com.keyling.inputmethod.Keyling.zh")
+                    }
+                }
+            }
+            return
+        }
+
         let targetModeId = (mode == "english")
             ? "com.keyling.inputmethod.Keyling.en"
             : "com.keyling.inputmethod.Keyling.zh"
@@ -817,7 +868,7 @@ final class LLIMKInputController: IMKInputController {
 
     @objc func toggleInputModeMenu(_ sender: Any?) {
         os_log("Menu action: toggleInputModeMenu", log: Self.menuLog, type: .default)
-        guard var cfg = bridge.getConfig() else { return }
+        guard var cfg = bridge.getConfig(), cfg.enable_english_mode else { return }
         cfg.input_mode = (cfg.input_mode == "chinese") ? "english" : "chinese"
         bridge.updateConfig(cfg)
         syncSystemInputMode(mode: cfg.input_mode, client: self.client() ?? self.lastClient)
