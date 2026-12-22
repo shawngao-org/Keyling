@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const MOCK_LEXICON_TSV: &str = include_str!("../../../data/mock_lexicon.tsv");
+pub const MODERN_LEXICON_TSV: &str = include_str!("../../../data/modern_lexicon.tsv");
 pub const MOCK_BIGRAMS_TSV: &str = include_str!("../../../data/mock_bigrams.tsv");
 pub const BASE_CHARS_TSV: &str = include_str!("../../../data/base_chars.tsv");
 pub const IDIOMATIC_PHRASES_TSV: &str = include_str!("../../../data/idiomatic_phrases.tsv");
@@ -102,13 +103,14 @@ pub struct StaticLexicon {
 impl StaticLexicon {
     /// Load the built-in Mock bilingual lexicon, full common Hanzi base table, and N-gram bigrams.
     pub fn load_mock() -> Self {
-        Self::build_lexicon(MOCK_LEXICON_TSV, BASE_CHARS_TSV, MOCK_BIGRAMS_TSV, None, None)
+        let combined = format!("{}\n{}", MOCK_LEXICON_TSV, MODERN_LEXICON_TSV);
+        Self::build_lexicon(&combined, BASE_CHARS_TSV, MOCK_BIGRAMS_TSV, None, None)
     }
 
     /// Load full lexicon combining:
-    /// 1. Curated bilingual Mock lexicon (with IPA & examples)
+    /// 1. Curated bilingual Mock + Modern CS/AI/Everyday lexicon
     /// 2. Official Google AOSP PinyinIME 65,105-word dictionary (plain or .gz)
-    /// 3. Official MDBG CC-CEDICT 125k bilingual dictionary (plain or .gz)
+    /// 3. Official MDBG CC-CEDICT 125k bilingual dictionary (plain or .gz, both translation & missing Pinyin entries)
     /// 4. Complete common single-character base table + bigrams
     pub fn load_with_external_dicts(
         google_pinyin_path: Option<&Path>,
@@ -116,8 +118,9 @@ impl StaticLexicon {
     ) -> Self {
         let google_txt = google_pinyin_path.and_then(read_text_or_gz);
         let cedict_txt = cedict_path.and_then(read_text_or_gz);
+        let combined = format!("{}\n{}", MOCK_LEXICON_TSV, MODERN_LEXICON_TSV);
         Self::build_lexicon(
-            MOCK_LEXICON_TSV,
+            &combined,
             BASE_CHARS_TSV,
             MOCK_BIGRAMS_TSV,
             google_txt.as_deref(),
@@ -150,6 +153,7 @@ impl StaticLexicon {
         let mut zh_to_pinyin: HashMap<String, String> = HashMap::new();
         // (word, toneless_pinyin_joined) -> tone-marked Pinyin from CC-CEDICT (disambiguates polyphones like 说 shuo1 vs shui4!)
         let mut cedict_readings: HashMap<(String, String), String> = HashMap::new();
+        let mut cedict_pinyin_entries: Vec<(String, Vec<String>)> = Vec::new();
         let mut en_word_freq: HashMap<String, u32> = HashMap::new();
         let mut word_freq = HashMap::new();
         let mut seen_word_pinyin: HashSet<(String, String)> = HashSet::new();
@@ -157,7 +161,7 @@ impl StaticLexicon {
         // Pre-warm the 125k offline English IPA map during lexicon load (off the keystroke hot path)
         crate::ipa::warm_up_english_ipa();
 
-        // 0. Parse CC-CEDICT first as base bilingual map + tone-marked Chinese Pinyin index
+        // 0. Parse CC-CEDICT first as base bilingual map + tone-marked Chinese Pinyin index + missing word harvester
         if let Some(cedict) = cedict_txt {
             parse_cedict_into(
                 cedict,
@@ -165,6 +169,7 @@ impl StaticLexicon {
                 &mut en_to_zh,
                 &mut zh_to_pinyin,
                 &mut cedict_readings,
+                &mut cedict_pinyin_entries,
             );
         }
 
@@ -283,17 +288,15 @@ impl StaticLexicon {
                 }
                 let raw_f: f64 = freq_raw.parse().unwrap_or(1.0);
                 let is_gbk: u8 = gbk_raw.parse().unwrap_or(0);
-                // Filter out archaic/rare GBK-only single characters with tiny corpus frequency
-                if is_gbk != 0 && raw_f < 60.0 {
-                    continue;
-                }
                 let word = word_raw.to_string();
                 let pinyin_joined = syls.concat();
                 if !pinyin_joined.is_ascii() {
                     continue;
                 }
-                // Preserve full Google corpus frequency ordering (scaled x10, clamped to >= 10)
-                let freq = ((raw_f * 10.0).round() as u32).max(10);
+                // Preserve full Google corpus frequency ordering (scaled x10); keep lower-frequency GBK
+                // characters on later pages instead of dropping them so every character remains typeable!
+                let min_floor = if is_gbk == 0 { 10 } else { 3 };
+                let freq = ((raw_f * 10.0).round() as u32).max(min_floor);
 
                 if let Some(&existing_idx) = entry_index_by_key.get(&(word.clone(), pinyin_joined.clone())) {
                     // Use Google's real corpus frequency whenever it is more accurate than the mock placeholder
@@ -368,6 +371,39 @@ impl StaticLexicon {
                     bilingual,
                 });
             }
+        }
+
+        // 4. Supplement with clean Simplified Chinese words & characters from CC-CEDICT (~60,000+ modern terms,
+        //    idioms, CS/science compounds like `闭包`/`多态`/`元组`/`解耦`/`幂等`, and rare characters missing from
+        //    Google's 2012 corpus), using conservative fallback frequencies so everyday high-freq ranking stays intact.
+        for (word, syls) in cedict_pinyin_entries {
+            let pinyin_joined = syls.concat();
+            if !seen_word_pinyin.insert((word.clone(), pinyin_joined.clone())) {
+                continue;
+            }
+            let char_len = syls.len();
+            let freq: u32 = match char_len {
+                1 => 8,
+                2 => 65,
+                3 => 55,
+                _ => 45,
+            };
+            let initials: String = syls.iter().filter_map(|s| s.chars().next()).collect();
+            let id = entries.len() as u32;
+            word_freq
+                .entry(word.clone())
+                .and_modify(|f: &mut u32| *f = (*f).max(freq))
+                .or_insert(freq);
+            let bilingual = zh_to_en.get(&word).cloned();
+            entries.push(LexiconEntry {
+                id,
+                word,
+                pinyin_syllables: syls,
+                pinyin_joined,
+                initials,
+                freq,
+                bilingual,
+            });
         }
 
         // Sort entries by frequency descending before building DATs so every bucket's
@@ -620,12 +656,45 @@ fn contains_cjk_or_pinyin_ref(s: &str) -> bool {
         || s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
+fn parse_cedict_toneless_syllables(raw_pinyin: &str, expected_chars: usize) -> Option<Vec<String>> {
+    if expected_chars == 0 || expected_chars > 5 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(expected_chars);
+    for tok in raw_pinyin.split_whitespace() {
+        let first = tok.bytes().next()?;
+        // Skip capitalized proper nouns/surnames/acronyms (e.g. `Zhong1`, `A`, `U`)
+        if !first.is_ascii_lowercase() {
+            return None;
+        }
+        let normalized = tok
+            .replace("lu:e", "lue")
+            .replace("nu:e", "nue")
+            .replace("u:", "v");
+        let syl: String = normalized
+            .bytes()
+            .filter(|b| b.is_ascii_lowercase())
+            .map(|b| b as char)
+            .collect();
+        if syl.is_empty() || !crate::pinyin::is_valid_syllable(&syl) {
+            return None;
+        }
+        out.push(syl);
+    }
+    if out.len() == expected_chars {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 fn parse_cedict_into(
     content: &str,
     zh_to_en: &mut HashMap<String, BilingualInfo>,
     en_to_zh: &mut HashMap<String, BilingualInfo>,
     zh_to_pinyin: &mut HashMap<String, String>,
     cedict_readings: &mut HashMap<(String, String), String>,
+    cedict_pinyin_entries: &mut Vec<(String, Vec<String>)>,
 ) {
     let mut proper_only_keys: HashSet<String> = HashSet::new();
 
@@ -690,6 +759,18 @@ fn parse_cedict_into(
                 }
             }
         }
+        // Harvest clean common Simplified Chinese words & characters (1..=5 CJK chars) into Pinyin lexicon
+        let simp_char_count = simp.chars().count();
+        if !is_surname_only
+            && !is_capitalized_proper
+            && (1..=5).contains(&simp_char_count)
+            && simp.chars().all(is_cjk_char)
+        {
+            if let Some(syls) = parse_cedict_toneless_syllables(raw_pinyin, simp_char_count) {
+                cedict_pinyin_entries.push((simp.to_string(), syls));
+            }
+        }
+
         let mut translations: Vec<String> = Vec::new();
         for def in defs_raw.split('/') {
             let d = def.trim();

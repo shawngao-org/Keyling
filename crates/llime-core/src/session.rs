@@ -990,11 +990,11 @@ impl ImeRuntime {
                 self.prev_committed_word.as_deref(),
                 target_opt,
                 now,
-                45,
+                200,
             ),
             InputMode::English => self
                 .engine
-                .query_english_with_target(&self.preedit, target_opt, now, 45),
+                .query_english_with_target(&self.preedit, target_opt, now, 80),
         };
         self.selected_source_idx = 0;
         self.selected_target_idx = 0;

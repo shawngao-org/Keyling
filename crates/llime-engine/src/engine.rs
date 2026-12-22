@@ -425,15 +425,29 @@ impl LanguageEngine {
         }
 
         // Tier 2: Exact Full-Pinyin DAT lookup (~42..55, strictly above sentences, fuzzy, and prefixes)
-        for &id in self.lexicon.pinyin_dat.exact_match(&joined).iter().take(24) {
+        // Scan up to `limit.max(160)` pre-sorted entries so single-syllable queries (`yi`, `shi`, `fan`, `xing`, ...)
+        // expose the complete set of common & secondary Chinese characters across pages!
+        let exact_cap = limit.max(160);
+        for &id in self.lexicon.pinyin_dat.exact_match(&joined).iter().take(exact_cap) {
             let e = &self.lexicon.entries[id as usize];
-            let base = (e.freq as f64 + 1.0).ln();
-            let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.4;
-            let score = 38.0
-                + base
-                + multi_char_bonus
-                + self.overlay.dynamic_boost(&e.word, now_secs)
-                + self.bigram_bonus(prev_committed, &e.word);
+            let score = if e.freq >= 100 {
+                let base = (e.freq as f64 + 1.0).ln();
+                let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.4;
+                38.0 + base
+                    + multi_char_bonus
+                    + self.overlay.dynamic_boost(&e.word, now_secs)
+                    + self.bigram_bonus(prev_committed, &e.word)
+            } else {
+                // Supplemental tail entries (rare GBK chars & literary CC-CEDICT compounds absent from
+                // Google's 65k corpus): keep directly typeable right below core corpus words without
+                // burying ultra-common flat/retroflex fuzzy rescues (e.g. `sishi` -> `事实`).
+                let base = (e.freq as f64 + 1.0).ln() * 0.65;
+                let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.55;
+                24.2 + base
+                    + multi_char_bonus
+                    + self.overlay.dynamic_boost(&e.word, now_secs)
+                    + self.bigram_bonus(prev_committed, &e.word)
+            };
             insert_cand(Candidate {
                 text: e.word.clone(),
                 pinyin: joined.clone(),
@@ -445,7 +459,7 @@ impl LanguageEngine {
 
         // Tier 4a: Pure Jianpin (简拼) DAT exact match (~31..37)
         if jianpin_enabled {
-            for &id in self.lexicon.initial_dat.exact_match(&joined).iter().take(24) {
+            for &id in self.lexicon.initial_dat.exact_match(&joined).iter().take(48) {
                 let e = &self.lexicon.entries[id as usize];
                 let base = (e.freq as f64 + 1.0).ln() * 0.6;
                 let base_tier = if e.pinyin_syllables.len() >= 2 { 29.5 } else { 25.0 };
@@ -465,8 +479,8 @@ impl LanguageEngine {
 
         // Tier 5b: Pinyin DAT Prefix match (e.g. `zhongg` -> 中国, `shuruf` -> 输入法)
         if joined.len() >= 2 {
-            for (_, ids) in self.lexicon.pinyin_dat.prefix_search(&joined, 16) {
-                for &id in ids.iter().take(4) {
+            for (_, ids) in self.lexicon.pinyin_dat.prefix_search(&joined, 24) {
+                for &id in ids.iter().take(6) {
                     let e = &self.lexicon.entries[id as usize];
                     let extra_len = e.pinyin_joined.len().saturating_sub(joined.len()) as f64;
                     let base = (e.freq as f64 + 1.0).ln() * 0.6;
@@ -593,13 +607,15 @@ impl LanguageEngine {
                 }
             }
 
-            // Tier 6 & 7: Partial Prefix Multi-Char Words (~18..22.5) & First-Syllable Chars (~13..17)
+            // Tier 6 & 7: Partial Prefix Multi-Char Words (~18..22.5) & First-Syllable Chars (~9.5..17)
+            // Expose up to 120 first-syllable single characters so users composing any out-of-vocabulary
+            // compound (e.g. picking `泛` then `型` from `fan xing` to auto-coin `泛型`) can always find every character!
             if path.len() >= 2 && split_penalty == 0.0 {
                 let max_prefix = (path.len() - 1).min(3);
                 for k in (1..=max_prefix).rev() {
                     let prefix_slice = &path[..k];
                     let prefix_key: String = prefix_slice.concat();
-                    let cap = if k >= 2 { 4 } else { 8 };
+                    let cap = if k >= 2 { 24 } else { 120 };
                     for &id in self.lexicon.pinyin_dat.exact_match(&prefix_key).iter().take(cap) {
                         let e = &self.lexicon.entries[id as usize];
                         let base = (e.freq as f64 + 1.0).ln() * 0.45;
@@ -615,8 +631,25 @@ impl LanguageEngine {
                             bilingual: e.bilingual.clone(),
                         });
                     }
+                    // When the first token is a Jianpin initial (e.g. `f` in `fx`), also surface top single characters for `f`
+                    if jianpin_enabled && k == 1 && is_jianpin_token(&prefix_key) {
+                        for &id in self.lexicon.initial_dat.exact_match(&prefix_key).iter().take(48) {
+                            let e = &self.lexicon.entries[id as usize];
+                            if e.pinyin_syllables.len() == 1 {
+                                let base = (e.freq as f64 + 1.0).ln() * 0.42;
+                                let score = 9.0 + base + self.overlay.dynamic_boost(&e.word, now_secs) * 0.35;
+                                insert_cand(Candidate {
+                                    text: e.word.clone(),
+                                    pinyin: prefix_key.clone(),
+                                    score,
+                                    kind: CandidateKind::Chinese,
+                                    bilingual: e.bilingual.clone(),
+                                });
+                            }
+                        }
+                    }
                     if jianpin_enabled && k >= 2 && prefix_slice.iter().any(|s| is_jianpin_token(s)) {
-                        for (e, pen) in self.match_mixed_jianpin_span(prefix_slice, fuzzy, 3) {
+                        for (e, pen) in self.match_mixed_jianpin_span(prefix_slice, fuzzy, 8) {
                             let base = (e.freq as f64 + 1.0).ln() * 0.45;
                             let score = 13.0
                                 + (k as f64) * 1.2
@@ -863,15 +896,24 @@ impl LanguageEngine {
 
             // 1. Exact decoded full-pinyin match (Tier 2: ~38..52)
             if !has_incomplete {
-                for &id in self.lexicon.pinyin_dat.exact_match(&decoded_joined).iter().take(24) {
+                let exact_cap = limit.max(160);
+                for &id in self.lexicon.pinyin_dat.exact_match(&decoded_joined).iter().take(exact_cap) {
                     let e = &self.lexicon.entries[id as usize];
-                    let base = (e.freq as f64 + 1.0).ln();
-                    let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.4;
-                    let score = 38.0
-                        + base
-                        + multi_bonus
-                        + self.overlay.dynamic_boost(&e.word, now_secs)
-                        + self.bigram_bonus(prev_committed, &e.word);
+                    let score = if e.freq >= 100 {
+                        let base = (e.freq as f64 + 1.0).ln();
+                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.4;
+                        38.0 + base
+                            + multi_bonus
+                            + self.overlay.dynamic_boost(&e.word, now_secs)
+                            + self.bigram_bonus(prev_committed, &e.word)
+                    } else {
+                        let base = (e.freq as f64 + 1.0).ln() * 0.65;
+                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.55;
+                        24.2 + base
+                            + multi_bonus
+                            + self.overlay.dynamic_boost(&e.word, now_secs)
+                            + self.bigram_bonus(prev_committed, &e.word)
+                    };
                     insert_cand(Candidate {
                         text: e.word.clone(),
                         pinyin: joined.to_string(),
@@ -881,7 +923,7 @@ impl LanguageEngine {
                     });
                 }
             } else if path.len() == 1 {
-                for &id in self.lexicon.initial_dat.exact_match(&path[0]).iter().take(18) {
+                for &id in self.lexicon.initial_dat.exact_match(&path[0]).iter().take(48) {
                     let e = &self.lexicon.entries[id as usize];
                     if e.pinyin_syllables.len() == 1 {
                         let base = (e.freq as f64 + 1.0).ln() * 0.6;
@@ -937,7 +979,7 @@ impl LanguageEngine {
                 for k in (1..=max_prefix).rev() {
                     let prefix_key: String = path[..k].concat();
                     let raw_slice = step_raw_prefixes[k.min(steps.len())].clone();
-                    let cap = if k >= 2 { 4 } else { 8 };
+                    let cap = if k >= 2 { 24 } else { 120 };
                     for &id in self.lexicon.pinyin_dat.exact_match(&prefix_key).iter().take(cap) {
                         let e = &self.lexicon.entries[id as usize];
                         let base = (e.freq as f64 + 1.0).ln() * 0.45;
@@ -1086,8 +1128,9 @@ impl LanguageEngine {
 
         for (init_key, key_pen) in key_variants {
             let bucket = self.lexicon.initial_dat.exact_match(&init_key);
-            // Bucket is already sorted by frequency descending; scan top 48 entries cleanly
-            for &id in bucket.iter().take(48) {
+            // Bucket is already sorted by frequency descending; scan top 256 entries so multi-syllable
+            // mixed-Jianpin queries (e.g. `fanx` inside `fx` bucket) reliably reach `反省`/`泛型`/`繁星`!
+            for &id in bucket.iter().take(256) {
                 if !seen_ids.insert(id) {
                     continue;
                 }
@@ -1199,7 +1242,8 @@ impl LanguageEngine {
                 let joined_span: String = slice.concat();
 
                 let mut matched: Vec<(String, f64)> = Vec::new();
-                for &id in self.lexicon.pinyin_dat.exact_match(&joined_span).iter().take(8) {
+                let span_cap = if span == 1 { 16 } else { 10 };
+                for &id in self.lexicon.pinyin_dat.exact_match(&joined_span).iter().take(span_cap) {
                     let e = &self.lexicon.entries[id as usize];
                     let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost;
                     matched.push((e.word.clone(), log_p));
@@ -2227,13 +2271,64 @@ mod tests {
         assert_eq!(en2zh.translations[0], "我能说什么");
         assert_eq!(en2zh.ipa, "wǒ néng shuō shén me");
 
-        // Verify <10ms keystroke latency on full 50k+ Google dictionary across Full, Jianpin & Shuangpin!
-        let probes = ["queshi", "rutu", "bianyiqi", "haoxiangqueshi", "zgren", "xuexiyy", "bzd"];
+        // Verify modern CS/AI terms (`泛型`, `协程`, `大模型`), CC-CEDICT harvested words (`闭包`, `多态`, `解耦`, `幂等`),
+        // full single-character prefix coverage (`泛`, `番`, `帆` all present in `fanxing`), and rich single-syllable pages!
+        let fx_cands = engine.query_chinese("fanxing", &fuzzy, None, 1_000, 200);
+        assert!(
+            fx_cands.iter().take(4).any(|c| c.text == "泛型"),
+            "expected 泛型 on top row for 'fanxing', got top 8: {:?}",
+            fx_cands.iter().take(8).map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert!(
+            fx_cands.iter().any(|c| c.text == "泛"),
+            "expected single char 泛 in 'fanxing' prefix candidates (total={})",
+            fx_cands.len()
+        );
+        assert!(
+            fx_cands.len() >= 30,
+            "expected rich candidate list (>= 30) for 'fanxing', got {}",
+            fx_cands.len()
+        );
+
+        let fan_chars = engine.query_chinese("fan", &fuzzy, None, 1_000, 200);
+        assert!(
+            fan_chars.len() >= 40 && fan_chars.iter().any(|c| c.text == "泛"),
+            "expected >= 40 candidates for single syllable 'fan', got {}",
+            fan_chars.len()
+        );
+
+        let fanx_mixed = engine.query_chinese("fanx", &fuzzy, None, 1_000, 50);
+        assert!(
+            fanx_mixed.iter().take(10).any(|c| c.text == "反省" || c.text == "泛型"),
+            "expected 反省/泛型 in mixed Jianpin 'fanx', got {:?}",
+            fanx_mixed.iter().take(10).map(|c| &c.text).collect::<Vec<_>>()
+        );
+
+        for (py, expected) in [
+            ("bibao", "闭包"),
+            ("xiecheng", "协程"),
+            ("duotai", "多态"),
+            ("jieou", "解耦"),
+            ("mideng", "幂等"),
+            ("damoxing", "大模型"),
+        ] {
+            let res = engine.query_chinese(py, &fuzzy, None, 1_000, 20);
+            assert!(
+                res.iter().take(6).any(|c| c.text == expected),
+                "expected {} in top 6 for '{}', got {:?}",
+                expected,
+                py,
+                res.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+            );
+        }
+
+        // Verify <10ms keystroke latency on full 130k+ Google + CC-CEDICT dictionary with limit=200!
+        let probes = ["queshi", "rutu", "bianyiqi", "haoxiangqueshi", "zgren", "xuexiyy", "bzd", "fanxing", "fan"];
         let mut max_us = 0u128;
         for _ in 0..20 {
             for p in &probes {
                 let s = Instant::now();
-                let res = engine.query_chinese(p, &fuzzy, None, 1_000, 12);
+                let res = engine.query_chinese(p, &fuzzy, None, 1_000, 200);
                 let us = s.elapsed().as_micros();
                 assert!(!res.is_empty());
                 max_us = max_us.max(us);

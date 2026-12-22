@@ -1,0 +1,171 @@
+# Curated modern Chinese CS, AI, software engineering, UI/UX, and everyday vocabulary
+# Format: word	pinyin	freq(x10)	en_translations	ipa	pos
+泛型	fan'xing	320	generic|generics		n.
+泛型编程	fan'xing'bian'cheng	240	generic programming		n.
+闭包	bi'bao	310	closure		n.
+协程	xie'cheng	310	coroutine		n.
+多态	duo'tai	290	polymorphism|polymorphic		n.
+元组	yuan'zu	280	tuple		n.
+解耦	jie'ou	300	decouple|decoupling		v./n.
+耦合	ou'he	280	coupling		n.
+高内聚	gao'nei'ju	210	high cohesion		n.
+低耦合	di'ou'he	210	low coupling		n.
+幂等	mi'deng	270	idempotent|idempotency		adj./n.
+幂等性	mi'deng'xing	230	idempotency		n.
+序列化	xu'lie'hua	300	serialization|serialize		n./v.
+反序列化	fan'xu'lie'hua	290	deserialization|deserialize		n./v.
+微服务	wei'fu'wu	310	microservice|microservices		n.
+容器化	rong'qi'hua	270	containerization|containerize		n./v.
+云原生	yun'yuan'sheng	270	cloud-native		adj./n.
+无服务	wu'fu'wu	220	serverless		adj./n.
+中间件	zhong'jian'jian	290	middleware		n.
+脚手架	jiao'shou'jia	260	scaffolding|boilerplate		n.
+热更新	re'geng'xin	280	hot reload|hot update		n.
+热重载	re'chong'zai	250	hot reload		n.
+死锁	si'suo	290	deadlock		n.
+活锁	huo'suo	210	livelock		n.
+互斥锁	hu'chi'suo	260	mutex		n.
+读写锁	du'xie'suo	240	read-write lock		n.
+自旋锁	zi'xuan'suo	230	spinlock		n.
+原子操作	yuan'zi'cao'zuo	250	atomic operation		n.
+零拷贝	ling'kao'bei	250	zero-copy		n.
+内存泄漏	nei'cun'xie'lou	270	memory leak		n.
+内存安全	nei'cun'an'quan	260	memory safety		n.
+垃圾回收	la'ji'hui'shou	270	garbage collection		n.
+引用计数	yin'yong'ji'shu	250	reference counting		n.
+借用检查	jie'yong'jian'cha	240	borrow checker		n.
+所有权	suo'you'quan	300	ownership		n.
+生命周期	sheng'ming'zhou'qi	300	lifecycle|lifetime		n.
+语法糖	yu'fa'tang	260	syntactic sugar		n.
+类型推导	lei'xing'tui'dao	250	type inference		n.
+类型安全	lei'xing'an'quan	250	type safety		n.
+静态类型	jing'tai'lei'xing	240	static typing		n.
+动态类型	dong'tai'lei'xing	240	dynamic typing		n.
+模式匹配	mo'shi'pi'pei	270	pattern matching		n.
+异步编程	yi'bu'bian'cheng	250	asynchronous programming		n.
+回调函数	hui'diao'han'shu	270	callback function		n.
+依赖注入	yi'lai'zhu'ru	260	dependency injection		n.
+控制反转	kong'zhi'fan'zhuan	230	inversion of control		n.
+面向对象	mian'xiang'dui'xiang	290	object-oriented		adj.
+函数式	han'shu'shi	260	functional		adj.
+声明式	sheng'ming'shi	250	declarative		adj.
+命令式	ming'ling'shi	240	imperative		adj.
+响应式	xiang'ying'shi	270	reactive|responsive		adj.
+单元测试	dan'yuan'ce'shi	290	unit test|unit testing		n.
+集成测试	ji'cheng'ce'shi	260	integration test		n.
+端到端	duan'dao'duan	270	end-to-end		adj.
+持续集成	chi'xu'ji'cheng	260	continuous integration		n.
+持续部署	chi'xu'bu'shu	250	continuous deployment		n.
+流水线	liu'shui'xian	280	pipeline		n.
+代码审查	dai'ma'shen'cha	260	code review		n.
+负载均衡	fu'zai'jun'heng	280	load balancing		n.
+高并发	gao'bing'fa	290	high concurrency		n.
+高可用	gao'ke'yong	280	high availability		n.
+可扩展性	ke'kuo'zhan'xing	250	scalability		n.
+吞吐量	tun'tu'liang	270	throughput		n.
+低延迟	di'yan'chi	260	low latency		n.
+分布式	fen'bu'shi	310	distributed		adj.
+消息队列	xiao'xi'dui'lie	280	message queue		n.
+连接池	lian'jie'chi	250	connection pool		n.
+线程池	xian'cheng'chi	260	thread pool		n.
+进程池	jin'cheng'chi	230	process pool		n.
+事件循环	shi'jian'xun'huan	260	event loop		n.
+状态机	zhuang'tai'ji	270	state machine		n.
+哈希表	ha'xi'biao	270	hash table|hash map		n.
+二叉树	er'cha'shu	260	binary tree		n.
+红黑树	hong'hei'shu	230	red-black tree		n.
+前缀树	qian'zhui'shu	240	trie|prefix tree		n.
+双数组	shuang'shu'zu	220	double-array		n.
+动态规划	dong'tai'gui'hua	270	dynamic programming		n.
+贪心算法	tan'xin'suan'fa	230	greedy algorithm		n.
+二分查找	er'fen'cha'zhao	250	binary search		n.
+时间复杂度	shi'jian'fu'za'du	260	time complexity		n.
+空间复杂度	kong'jian'fu'za'du	250	space complexity		n.
+主键	zhu'jian	280	primary key		n.
+外键	wai'jian	260	foreign key		n.
+回滚	hui'gun	280	rollback		v./n.
+容灾	rong'zai	250	disaster recovery		n.
+熔断	rong'duan	260	circuit breaker		n.
+限流	xian'liu	270	rate limiting|throttling		n.
+降级	jiang'ji	280	downgrade|fallback		v./n.
+兜底	dou'di	280	fallback|safety net		v./n.
+前端	qian'duan	350	frontend|front-end		n.
+后端	hou'duan	350	backend|back-end		n.
+全栈	quan'zhan	300	full-stack		adj./n.
+跨平台	kua'ping'tai	310	cross-platform		adj.
+开源	kai'yuan	340	open-source		adj./v.
+闭源	bi'yuan	260	closed-source|proprietary		adj.
+代码库	dai'ma'ku	270	codebase|repository		n.
+拉取请求	la'qu'qing'qiu	240	pull request		n.
+合并冲突	he'bing'chong'tu	260	merge conflict		n.
+环境变量	huan'jing'bian'liang	280	environment variable		n.
+命令行	ming'ling'hang	300	command line		n.
+编译器	bian'yi'qi	300	compiler		n.
+解释器	jie'shi'qi	270	interpreter		n.
+调试器	tiao'shi'qi	260	debugger		n.
+虚拟机	xu'ni'ji	300	virtual machine		n.
+沙盒	sha'he	280	sandbox		n.
+沙箱	sha'xiang	270	sandbox		n.
+大模型	da'mo'xing	360	large language model|LLM		n.
+语言模型	yu'yan'mo'xing	300	language model		n.
+提示词	ti'shi'ci	330	prompt		n.
+智能体	zhi'neng'ti	330	agent|AI agent		n.
+多智能体	duo'zhi'neng'ti	250	multi-agent		n.
+微调	wei'tiao	310	fine-tune|fine-tuning		v./n.
+预训练	yu'xun'lian	280	pre-training|pre-trained		n./adj.
+后训练	hou'xun'lian	240	post-training		n.
+多模态	duo'mo'tai	300	multimodal		adj.
+上下文	shang'xia'wen	340	context		n.
+上下文窗口	shang'xia'wen'chuang'kou	250	context window		n.
+注意力机制	zhu'yi'li'ji'zhi	250	attention mechanism		n.
+神经网络	shen'jing'wang'luo	310	neural network		n.
+深度学习	shen'du'xue'xi	320	deep learning		n.
+强化学习	qiang'hua'xue'xi	280	reinforcement learning		n.
+机器学习	ji'qi'xue'xi	320	machine learning		n.
+离线翻译	li'xian'fan'yi	280	offline translation		n.
+机器翻译	ji'qi'fan'yi	280	machine translation		n.
+向量数据库	xiang'liang'shu'ju'ku	260	vector database		n.
+词向量	ci'xiang'liang	240	word embedding		n.
+嵌入	qian'ru	290	embed|embedding		v./n.
+算力	suan'li	320	compute power|computing power		n.
+端侧	duan'ce	270	on-device|edge		n./adj.
+本地部署	ben'di'bu'shu	270	local deployment		n.
+量化	liang'hua	290	quantization|quantize		n./v.
+蒸馏	zheng'liu	260	distillation		n.
+分词	fen'ci	280	tokenization|word segmentation		n.
+词元	ci'yuan	230	token		n.
+工作流	gong'zuo'liu	310	workflow		n.
+自动化	zi'dong'hua	330	automation|automated		n./adj.
+插件化	cha'jian'hua	250	plugin-based|modular		adj.
+本地化	ben'di'hua	280	localization		n.
+国际化	guo'ji'hua	290	internationalization		n.
+深色模式	shen'se'mo'shi	280	dark mode		n.
+浅色模式	qian'se'mo'shi	260	light mode		n.
+暗黑模式	an'hei'mo'shi	270	dark mode		n.
+快捷键	kuai'jie'jian	330	keyboard shortcut|hotkey		n.
+剪贴板	jian'tie'ban	310	clipboard		n.
+候选词	hou'xuan'ci	300	candidate word|candidates		n.
+候选框	hou'xuan'kuang	270	candidate window		n.
+全拼	quan'pin	290	full Pinyin		n.
+双拼	shuang'pin	290	Shuangpin|double Pinyin		n.
+简拼	jian'pin	280	abbreviated Pinyin		n.
+模糊音	mo'hu'yin	270	fuzzy Pinyin		n.
+平翘舌	ping'qiao'she	240	flat and retroflex sibilants		n.
+动态调频	dong'tai'tiao'pin	240	dynamic frequency tuning		n.
+自造词	zi'zao'ci	250	user-coined word		n.
+全角	quan'jiao	270	full-width		n./adj.
+半角	ban'jiao	270	half-width		n./adj.
+复盘	fu'pan	300	retrospective|debrief|review		v./n.
+对齐	dui'qi	300	align|alignment		v./n.
+闭环	bi'huan	280	closed loop		n.
+痛点	tong'dian	290	pain point		n.
+颗粒度	ke'li'du	250	granularity		n.
+灰度	hui'du	270	grayscale|canary release		n.
+埋点	mai'dian	260	event tracking|telemetry		n.
+拉齐	la'qi	230	align|sync up		v.
+打通	da'tong	280	integrate|connect		v.
+落地	luo'di	300	implement|roll out|land		v.
+赋能	fu'neng	260	empower		v.
+丝滑	si'hua	270	silky smooth|fluid		adj.
+无感	wu'gan	260	seamless|imperceptible		adj.
+开箱即用	kai'xiang'ji'yong	260	out of the box		phr.
