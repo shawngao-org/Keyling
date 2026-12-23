@@ -1,171 +1,559 @@
-# Curated modern Chinese CS, AI, software engineering, UI/UX, and everyday vocabulary
+# Curated modern Chinese CS, AI, software engineering, UI/UX, internet, and everyday colloquial vocabulary
 # Format: word	pinyin	freq(x10)	en_translations	ipa	pos
-泛型	fan'xing	320	generic|generics		n.
-泛型编程	fan'xing'bian'cheng	240	generic programming		n.
-闭包	bi'bao	310	closure		n.
-协程	xie'cheng	310	coroutine		n.
-多态	duo'tai	290	polymorphism|polymorphic		n.
-元组	yuan'zu	280	tuple		n.
-解耦	jie'ou	300	decouple|decoupling		v./n.
-耦合	ou'he	280	coupling		n.
-高内聚	gao'nei'ju	210	high cohesion		n.
-低耦合	di'ou'he	210	low coupling		n.
-幂等	mi'deng	270	idempotent|idempotency		adj./n.
-幂等性	mi'deng'xing	230	idempotency		n.
-序列化	xu'lie'hua	300	serialization|serialize		n./v.
-反序列化	fan'xu'lie'hua	290	deserialization|deserialize		n./v.
-微服务	wei'fu'wu	310	microservice|microservices		n.
-容器化	rong'qi'hua	270	containerization|containerize		n./v.
-云原生	yun'yuan'sheng	270	cloud-native		adj./n.
-无服务	wu'fu'wu	220	serverless		adj./n.
-中间件	zhong'jian'jian	290	middleware		n.
-脚手架	jiao'shou'jia	260	scaffolding|boilerplate		n.
-热更新	re'geng'xin	280	hot reload|hot update		n.
-热重载	re'chong'zai	250	hot reload		n.
-死锁	si'suo	290	deadlock		n.
-活锁	huo'suo	210	livelock		n.
-互斥锁	hu'chi'suo	260	mutex		n.
-读写锁	du'xie'suo	240	read-write lock		n.
-自旋锁	zi'xuan'suo	230	spinlock		n.
-原子操作	yuan'zi'cao'zuo	250	atomic operation		n.
-零拷贝	ling'kao'bei	250	zero-copy		n.
-内存泄漏	nei'cun'xie'lou	270	memory leak		n.
-内存安全	nei'cun'an'quan	260	memory safety		n.
-垃圾回收	la'ji'hui'shou	270	garbage collection		n.
-引用计数	yin'yong'ji'shu	250	reference counting		n.
-借用检查	jie'yong'jian'cha	240	borrow checker		n.
-所有权	suo'you'quan	300	ownership		n.
-生命周期	sheng'ming'zhou'qi	300	lifecycle|lifetime		n.
-语法糖	yu'fa'tang	260	syntactic sugar		n.
-类型推导	lei'xing'tui'dao	250	type inference		n.
-类型安全	lei'xing'an'quan	250	type safety		n.
-静态类型	jing'tai'lei'xing	240	static typing		n.
-动态类型	dong'tai'lei'xing	240	dynamic typing		n.
-模式匹配	mo'shi'pi'pei	270	pattern matching		n.
-异步编程	yi'bu'bian'cheng	250	asynchronous programming		n.
-回调函数	hui'diao'han'shu	270	callback function		n.
-依赖注入	yi'lai'zhu'ru	260	dependency injection		n.
-控制反转	kong'zhi'fan'zhuan	230	inversion of control		n.
-面向对象	mian'xiang'dui'xiang	290	object-oriented		adj.
-函数式	han'shu'shi	260	functional		adj.
-声明式	sheng'ming'shi	250	declarative		adj.
-命令式	ming'ling'shi	240	imperative		adj.
-响应式	xiang'ying'shi	270	reactive|responsive		adj.
-单元测试	dan'yuan'ce'shi	290	unit test|unit testing		n.
-集成测试	ji'cheng'ce'shi	260	integration test		n.
-端到端	duan'dao'duan	270	end-to-end		adj.
-持续集成	chi'xu'ji'cheng	260	continuous integration		n.
-持续部署	chi'xu'bu'shu	250	continuous deployment		n.
-流水线	liu'shui'xian	280	pipeline		n.
-代码审查	dai'ma'shen'cha	260	code review		n.
-负载均衡	fu'zai'jun'heng	280	load balancing		n.
-高并发	gao'bing'fa	290	high concurrency		n.
-高可用	gao'ke'yong	280	high availability		n.
-可扩展性	ke'kuo'zhan'xing	250	scalability		n.
-吞吐量	tun'tu'liang	270	throughput		n.
-低延迟	di'yan'chi	260	low latency		n.
-分布式	fen'bu'shi	310	distributed		adj.
-消息队列	xiao'xi'dui'lie	280	message queue		n.
-连接池	lian'jie'chi	250	connection pool		n.
-线程池	xian'cheng'chi	260	thread pool		n.
-进程池	jin'cheng'chi	230	process pool		n.
-事件循环	shi'jian'xun'huan	260	event loop		n.
-状态机	zhuang'tai'ji	270	state machine		n.
-哈希表	ha'xi'biao	270	hash table|hash map		n.
-二叉树	er'cha'shu	260	binary tree		n.
-红黑树	hong'hei'shu	230	red-black tree		n.
-前缀树	qian'zhui'shu	240	trie|prefix tree		n.
-双数组	shuang'shu'zu	220	double-array		n.
-动态规划	dong'tai'gui'hua	270	dynamic programming		n.
-贪心算法	tan'xin'suan'fa	230	greedy algorithm		n.
-二分查找	er'fen'cha'zhao	250	binary search		n.
-时间复杂度	shi'jian'fu'za'du	260	time complexity		n.
-空间复杂度	kong'jian'fu'za'du	250	space complexity		n.
-主键	zhu'jian	280	primary key		n.
-外键	wai'jian	260	foreign key		n.
-回滚	hui'gun	280	rollback		v./n.
-容灾	rong'zai	250	disaster recovery		n.
-熔断	rong'duan	260	circuit breaker		n.
-限流	xian'liu	270	rate limiting|throttling		n.
-降级	jiang'ji	280	downgrade|fallback		v./n.
-兜底	dou'di	280	fallback|safety net		v./n.
-前端	qian'duan	350	frontend|front-end		n.
-后端	hou'duan	350	backend|back-end		n.
-全栈	quan'zhan	300	full-stack		adj./n.
-跨平台	kua'ping'tai	310	cross-platform		adj.
-开源	kai'yuan	340	open-source		adj./v.
-闭源	bi'yuan	260	closed-source|proprietary		adj.
-代码库	dai'ma'ku	270	codebase|repository		n.
-拉取请求	la'qu'qing'qiu	240	pull request		n.
-合并冲突	he'bing'chong'tu	260	merge conflict		n.
-环境变量	huan'jing'bian'liang	280	environment variable		n.
-命令行	ming'ling'hang	300	command line		n.
-编译器	bian'yi'qi	300	compiler		n.
-解释器	jie'shi'qi	270	interpreter		n.
-调试器	tiao'shi'qi	260	debugger		n.
-虚拟机	xu'ni'ji	300	virtual machine		n.
-沙盒	sha'he	280	sandbox		n.
-沙箱	sha'xiang	270	sandbox		n.
-大模型	da'mo'xing	360	large language model|LLM		n.
-语言模型	yu'yan'mo'xing	300	language model		n.
-提示词	ti'shi'ci	330	prompt		n.
-智能体	zhi'neng'ti	330	agent|AI agent		n.
-多智能体	duo'zhi'neng'ti	250	multi-agent		n.
-微调	wei'tiao	310	fine-tune|fine-tuning		v./n.
-预训练	yu'xun'lian	280	pre-training|pre-trained		n./adj.
-后训练	hou'xun'lian	240	post-training		n.
-多模态	duo'mo'tai	300	multimodal		adj.
-上下文	shang'xia'wen	340	context		n.
-上下文窗口	shang'xia'wen'chuang'kou	250	context window		n.
-注意力机制	zhu'yi'li'ji'zhi	250	attention mechanism		n.
-神经网络	shen'jing'wang'luo	310	neural network		n.
-深度学习	shen'du'xue'xi	320	deep learning		n.
-强化学习	qiang'hua'xue'xi	280	reinforcement learning		n.
-机器学习	ji'qi'xue'xi	320	machine learning		n.
-离线翻译	li'xian'fan'yi	280	offline translation		n.
-机器翻译	ji'qi'fan'yi	280	machine translation		n.
-向量数据库	xiang'liang'shu'ju'ku	260	vector database		n.
-词向量	ci'xiang'liang	240	word embedding		n.
-嵌入	qian'ru	290	embed|embedding		v./n.
-算力	suan'li	320	compute power|computing power		n.
-端侧	duan'ce	270	on-device|edge		n./adj.
-本地部署	ben'di'bu'shu	270	local deployment		n.
-量化	liang'hua	290	quantization|quantize		n./v.
-蒸馏	zheng'liu	260	distillation		n.
-分词	fen'ci	280	tokenization|word segmentation		n.
-词元	ci'yuan	230	token		n.
-工作流	gong'zuo'liu	310	workflow		n.
-自动化	zi'dong'hua	330	automation|automated		n./adj.
-插件化	cha'jian'hua	250	plugin-based|modular		adj.
-本地化	ben'di'hua	280	localization		n.
-国际化	guo'ji'hua	290	internationalization		n.
-深色模式	shen'se'mo'shi	280	dark mode		n.
-浅色模式	qian'se'mo'shi	260	light mode		n.
-暗黑模式	an'hei'mo'shi	270	dark mode		n.
-快捷键	kuai'jie'jian	330	keyboard shortcut|hotkey		n.
-剪贴板	jian'tie'ban	310	clipboard		n.
-候选词	hou'xuan'ci	300	candidate word|candidates		n.
-候选框	hou'xuan'kuang	270	candidate window		n.
-全拼	quan'pin	290	full Pinyin		n.
-双拼	shuang'pin	290	Shuangpin|double Pinyin		n.
-简拼	jian'pin	280	abbreviated Pinyin		n.
-模糊音	mo'hu'yin	270	fuzzy Pinyin		n.
-平翘舌	ping'qiao'she	240	flat and retroflex sibilants		n.
-动态调频	dong'tai'tiao'pin	240	dynamic frequency tuning		n.
-自造词	zi'zao'ci	250	user-coined word		n.
-全角	quan'jiao	270	full-width		n./adj.
-半角	ban'jiao	270	half-width		n./adj.
-复盘	fu'pan	300	retrospective|debrief|review		v./n.
-对齐	dui'qi	300	align|alignment		v./n.
-闭环	bi'huan	280	closed loop		n.
-痛点	tong'dian	290	pain point		n.
-颗粒度	ke'li'du	250	granularity		n.
-灰度	hui'du	270	grayscale|canary release		n.
-埋点	mai'dian	260	event tracking|telemetry		n.
-拉齐	la'qi	230	align|sync up		v.
-打通	da'tong	280	integrate|connect		v.
-落地	luo'di	300	implement|roll out|land		v.
-赋能	fu'neng	260	empower		v.
-丝滑	si'hua	270	silky smooth|fluid		adj.
-无感	wu'gan	260	seamless|imperceptible		adj.
-开箱即用	kai'xiang'ji'yong	260	out of the box		phr.
+泛型	fan'xing	4200	generic|generics		n.
+泛型编程	fan'xing'bian'cheng	2400	generic programming		n.
+闭包	bi'bao	3800	closure		n.
+协程	xie'cheng	3800	coroutine		n.
+多态	duo'tai	3400	polymorphism|polymorphic		n.
+元组	yuan'zu	3200	tuple		n.
+解耦	jie'ou	3600	decouple|decoupling		v./n.
+耦合	ou'he	3400	coupling		n.
+高内聚	gao'nei'ju	2200	high cohesion		n.
+低耦合	di'ou'he	2200	low coupling		n.
+幂等	mi'deng	3100	idempotent|idempotency		adj./n.
+幂等性	mi'deng'xing	2500	idempotency		n.
+序列化	xu'lie'hua	3600	serialization|serialize		n./v.
+反序列化	fan'xu'lie'hua	3300	deserialization|deserialize		n./v.
+微服务	wei'fu'wu	4200	microservice|microservices		n.
+容器化	rong'qi'hua	3100	containerization|containerize		n./v.
+云原生	yun'yuan'sheng	3200	cloud-native		adj./n.
+无服务	wu'fu'wu	2300	serverless		adj./n.
+中间件	zhong'jian'jian	3800	middleware		n.
+脚手架	jiao'shou'jia	2900	scaffolding|boilerplate		n.
+热更新	re'geng'xin	3400	hot reload|hot update		n.
+热重载	re'chong'zai	2900	hot reload		n.
+死锁	si'suo	3500	deadlock		n.
+活锁	huo'suo	2100	livelock		n.
+互斥锁	hu'chi'suo	3000	mutex		n.
+读写锁	du'xie'suo	2700	read-write lock		n.
+自旋锁	zi'xuan'suo	2500	spinlock		n.
+原子操作	yuan'zi'cao'zuo	2800	atomic operation		n.
+零拷贝	ling'kao'bei	2700	zero-copy		n.
+内存泄漏	nei'cun'xie'lou	3400	memory leak		n.
+内存安全	nei'cun'an'quan	3100	memory safety		n.
+垃圾回收	la'ji'hui'shou	3300	garbage collection		n.
+引用计数	yin'yong'ji'shu	2800	reference counting		n.
+借用检查	jie'yong'jian'cha	2600	borrow checker		n.
+所有权	suo'you'quan	3800	ownership		n.
+生命周期	sheng'ming'zhou'qi	4200	lifecycle|lifetime		n.
+语法糖	yu'fa'tang	3000	syntactic sugar		n.
+类型推导	lei'xing'tui'dao	2800	type inference		n.
+类型安全	lei'xing'an'quan	2900	type safety		n.
+静态类型	jing'tai'lei'xing	2700	static typing		n.
+动态类型	dong'tai'lei'xing	2700	dynamic typing		n.
+模式匹配	mo'shi'pi'pei	3300	pattern matching		n.
+异步编程	yi'bu'bian'cheng	3000	asynchronous programming		n.
+回调函数	hui'diao'han'shu	3300	callback function		n.
+依赖注入	yi'lai'zhu'ru	3100	dependency injection		n.
+控制反转	kong'zhi'fan'zhuan	2600	inversion of control		n.
+面向对象	mian'xiang'dui'xiang	3900	object-oriented		adj.
+函数式	han'shu'shi	3100	functional		adj.
+声明式	sheng'ming'shi	2900	declarative		adj.
+命令式	ming'ling'shi	2700	imperative		adj.
+响应式	xiang'ying'shi	3400	reactive|responsive		adj.
+单元测试	dan'yuan'ce'shi	3900	unit test|unit testing		n.
+集成测试	ji'cheng'ce'shi	3200	integration test		n.
+端到端	duan'dao'duan	3500	end-to-end		adj.
+持续集成	chi'xu'ji'cheng	3200	continuous integration		n.
+持续部署	chi'xu'bu'shu	3000	continuous deployment		n.
+流水线	liu'shui'xian	3800	pipeline		n.
+代码审查	dai'ma'shen'cha	3100	code review		n.
+负载均衡	fu'zai'jun'heng	3600	load balancing		n.
+高并发	gao'bing'fa	3800	high concurrency		n.
+高可用	gao'ke'yong	3600	high availability		n.
+可扩展性	ke'kuo'zhan'xing	3000	scalability		n.
+吞吐量	tun'tu'liang	3400	throughput		n.
+低延迟	di'yan'chi	3300	low latency		n.
+分布式	fen'bu'shi	4400	distributed		adj.
+消息队列	xiao'xi'dui'lie	3600	message queue		n.
+连接池	lian'jie'chi	3000	connection pool		n.
+线程池	xian'cheng'chi	3200	thread pool		n.
+进程池	jin'cheng'chi	2600	process pool		n.
+事件循环	shi'jian'xun'huan	3100	event loop		n.
+状态机	zhuang'tai'ji	3400	state machine		n.
+哈希表	ha'xi'biao	3400	hash table|hash map		n.
+二叉树	er'cha'shu	3200	binary tree		n.
+红黑树	hong'hei'shu	2700	red-black tree		n.
+前缀树	qian'zhui'shu	2700	trie|prefix tree		n.
+双数组	shuang'shu'zu	2400	double-array		n.
+动态规划	dong'tai'gui'hua	3400	dynamic programming		n.
+贪心算法	tan'xin'suan'fa	2700	greedy algorithm		n.
+二分查找	er'fen'cha'zhao	3100	binary search		n.
+时间复杂度	shi'jian'fu'za'du	3200	time complexity		n.
+空间复杂度	kong'jian'fu'za'du	3000	space complexity		n.
+主键	zhu'jian	3400	primary key		n.
+外键	wai'jian	3000	foreign key		n.
+回滚	hui'gun	3600	rollback		v./n.
+容灾	rong'zai	2900	disaster recovery		n.
+熔断	rong'duan	3100	circuit breaker		n.
+限流	xian'liu	3400	rate limiting|throttling		n.
+降级	jiang'ji	3600	downgrade|fallback		v./n.
+兜底	dou'di	3800	fallback|safety net		v./n.
+前端	qian'duan	5500	frontend|front-end		n.
+后端	hou'duan	5500	backend|back-end		n.
+全栈	quan'zhan	4100	full-stack		adj./n.
+跨平台	kua'ping'tai	4300	cross-platform		adj.
+开源	kai'yuan	5200	open-source		adj./v.
+闭源	bi'yuan	3100	closed-source|proprietary		adj.
+代码库	dai'ma'ku	3600	codebase|repository		n.
+拉取请求	la'qu'qing'qiu	2700	pull request		n.
+合并冲突	he'bing'chong'tu	3200	merge conflict		n.
+环境变量	huan'jing'bian'liang	3800	environment variable		n.
+命令行	ming'ling'hang	4200	command line		n.
+编译器	bian'yi'qi	4200	compiler		n.
+解释器	jie'shi'qi	3300	interpreter		n.
+调试器	tiao'shi'qi	3200	debugger		n.
+虚拟机	xu'ni'ji	4200	virtual machine		n.
+沙盒	sha'he	3600	sandbox		n.
+沙箱	sha'xiang	3500	sandbox		n.
+大模型	da'mo'xing	6200	large language model|LLM		n.
+语言模型	yu'yan'mo'xing	4300	language model		n.
+推理模型	tui'li'mo'xing	3600	reasoning model		n.
+思维链	si'wei'lian	3300	chain of thought		n.
+提示词	ti'shi'ci	5200	prompt		n.
+智能体	zhi'neng'ti	5200	agent|AI agent		n.
+多智能体	duo'zhi'neng'ti	3200	multi-agent		n.
+微调	wei'tiao	4400	fine-tune|fine-tuning		v./n.
+预训练	yu'xun'lian	3800	pre-training|pre-trained		n./adj.
+后训练	hou'xun'lian	2900	post-training		n.
+多模态	duo'mo'tai	4200	multimodal		adj.
+上下文	shang'xia'wen	5400	context		n.
+上下文窗口	shang'xia'wen'chuang'kou	3300	context window		n.
+注意力机制	zhu'yi'li'ji'zhi	3200	attention mechanism		n.
+神经网络	shen'jing'wang'luo	4500	neural network		n.
+深度学习	shen'du'xue'xi	4800	deep learning		n.
+强化学习	qiang'hua'xue'xi	3900	reinforcement learning		n.
+机器学习	ji'qi'xue'xi	4800	machine learning		n.
+离线翻译	li'xian'fan'yi	3600	offline translation		n.
+机器翻译	ji'qi'fan'yi	3600	machine translation		n.
+向量数据库	xiang'liang'shu'ju'ku	3400	vector database		n.
+向量检索	xiang'liang'jian'suo	3200	vector retrieval|vector search		n.
+知识库	zhi'shi'ku	4600	knowledge base		n.
+词向量	ci'xiang'liang	2900	word embedding		n.
+嵌入	qian'ru	3800	embed|embedding		v./n.
+算力	suan'li	4800	compute power|computing power		n.
+端侧	duan'ce	3400	on-device|edge		n./adj.
+本地部署	ben'di'bu'shu	3600	local deployment		n.
+量化	liang'hua	3900	quantization|quantize		n./v.
+蒸馏	zheng'liu	3200	distillation		n.
+分词	fen'ci	3600	tokenization|word segmentation		n.
+词元	ci'yuan	2800	token		n.
+幻觉	huan'jue	4100	hallucination|illusion		n.
+工作流	gong'zuo'liu	4600	workflow		n.
+自动化	zi'dong'hua	5200	automation|automated		n./adj.
+插件化	cha'jian'hua	3000	plugin-based|modular		adj.
+本地化	ben'di'hua	3800	localization		n.
+国际化	guo'ji'hua	4000	internationalization		n.
+深色模式	shen'se'mo'shi	3800	dark mode		n.
+浅色模式	qian'se'mo'shi	3400	light mode		n.
+暗黑模式	an'hei'mo'shi	3600	dark mode		n.
+快捷键	kuai'jie'jian	5200	keyboard shortcut|hotkey		n.
+剪贴板	jian'tie'ban	4500	clipboard		n.
+候选词	hou'xuan'ci	4500	candidate word|candidates		n.
+候选框	hou'xuan'kuang	3500	candidate window		n.
+候选栏	hou'xuan'lan	3400	candidate bar		n.
+词库	ci'ku	4800	lexicon|dictionary|vocabulary		n.
+全拼	quan'pin	3800	full Pinyin		n.
+双拼	shuang'pin	3800	Shuangpin|double Pinyin		n.
+小鹤双拼	xiao'he'shuang'pin	3100	Xiaohe Shuangpin		n.
+自然码	zi'ran'ma	2800	Ziranma		n.
+微软双拼	wei'ruan'shuang'pin	2700	Microsoft Shuangpin		n.
+搜狗输入法	sou'gou'shu'ru'fa	4400	Sogou Input Method		n.
+微信输入法	wei'xin'shu'ru'fa	4100	WeChat Input Method		n.
+搜狗	sou'gou	4600	Sogou		n.
+雾凇拼音	wu'song'pin'yin	2600	Rime Ice Pinyin		n.
+鼠须管	shu'xu'guan	2700	Squirrel IME		n.
+简拼	jian'pin	3600	abbreviated Pinyin		n.
+模糊音	mo'hu'yin	3500	fuzzy Pinyin		n.
+平翘舌	ping'qiao'she	2800	flat and retroflex sibilants		n.
+动态调频	dong'tai'tiao'pin	2800	dynamic frequency tuning		n.
+自造词	zi'zao'ci	3000	user-coined word		n.
+整句输入	zheng'ju'shu'ru	3000	whole-sentence input		n.
+全角	quan'jiao	3300	full-width		n./adj.
+半角	ban'jiao	3300	half-width		n./adj.
+跟手	gen'shou	4200	responsive|snappy		adj.
+不跟手	bu'gen'shou	3800	laggy|unresponsive		adj.
+不够全	bu'gou'quan	3500	not comprehensive enough		phr.
+不够准	bu'gou'zhun	3500	not accurate enough		phr.
+不好用	bu'hao'yong	4600	hard to use|clunky		adj.
+很好用	hen'hao'yong	4800	very easy to use		adj.
+超好用	chao'hao'yong	3600	super easy to use		adj.
+复盘	fu'pan	4400	retrospective|debrief|review		v./n.
+对齐	dui'qi	4400	align|alignment		v./n.
+拉通	la'tong	3100	align across teams|connect		v.
+闭环	bi'huan	3800	closed loop		n.
+痛点	tong'dian	4200	pain point		n.
+痒点	yang'dian	2400	nice-to-have point		n.
+爽点	shuang'dian	2600	delight point		n.
+颗粒度	ke'li'du	3400	granularity		n.
+灰度	hui'du	3600	grayscale|canary release		n.
+灰度发布	hui'du'fa'bu	3000	canary release		n.
+埋点	mai'dian	3400	event tracking|telemetry		n.
+拉齐	la'qi	3000	align|sync up		v.
+打通	da'tong	3900	integrate|connect		v.
+落地	luo'di	4500	implement|roll out|land		v.
+赋能	fu'neng	3400	empower		v.
+抓手	zhua'shou	2900	lever|starting point		n.
+沉淀	chen'dian	3600	accumulate|distill		v./n.
+拆解	chai'jie	3800	break down|decompose		v.
+心智负担	xin'zhi'fu'dan	3200	cognitive load		n.
+体感	ti'gan	3500	perceived feel|user feel		n.
+丝滑	si'hua	4200	silky smooth|fluid		adj.
+无感	wu'gan	3400	seamless|imperceptible		adj.
+开箱即用	kai'xiang'ji'yong	3600	out of the box		phr.
+性价比	xing'jia'bi	6200	value for money|cost-effectiveness		n.
+情绪价值	qing'xu'jia'zhi	4200	emotional value		n.
+松弛感	song'chi'gan	3600	sense of ease|relaxed vibe		n.
+仪式感	yi'shi'gan	3800	sense of ritual		n.
+氛围感	fen'wei'gan	3700	vibe|atmosphere		n.
+存在感	cun'zai'gan	3800	sense of presence		n.
+安全感	an'quan'gan	4400	sense of security		n.
+成就感	cheng'jiu'gan	4300	sense of achievement		n.
+违和感	wei'he'gan	3400	sense of incongruity		n.
+代入感	dai'ru'gan	3400	immersion		n.
+边界感	bian'jie'gan	3400	sense of boundaries		n.
+显眼包	xian'yan'bao	2900	standout character|attention-grabber		n.
+遥遥领先	yao'yao'ling'xian	3800	far ahead		phr.
+朋友圈	peng'you'quan	7200	Moments|circle of friends		n.
+小程序	xiao'cheng'xu	6800	Mini Program|applet		n.
+公众号	gong'zhong'hao	6400	official account		n.
+二维码	er'wei'ma	6800	QR code		n.
+验证码	yan'zheng'ma	6200	verification code|CAPTCHA		n.
+激活码	ji'huo'ma	3800	activation code		n.
+邀请码	yao'qing'ma	3600	invitation code		n.
+付款码	fu'kuan'ma	4200	payment code		n.
+收款码	shou'kuan'ma	4000	collection QR code		n.
+健康码	jian'kang'ma	3200	health code		n.
+短视频	duan'shi'pin	6200	short video		n.
+直播间	zhi'bo'jian	5800	livestream room		n.
+弹幕	dan'mu	4600	bullet comments|danmaku		n.
+表情包	biao'qing'bao	5400	sticker pack|meme		n.
+头像	tou'xiang	5600	avatar|profile picture		n.
+昵称	ni'cheng	4800	nickname		n.
+置顶	zhi'ding	4800	pin to top		v.
+拉黑	la'hei	4200	block|blacklist		v.
+点赞	dian'zan	5600	like|thumbs up		v.
+收藏夹	shou'cang'jia	4000	favorites|bookmarks		n.
+评论区	ping'lun'qu	5200	comment section		n.
+热搜	re'sou	5200	trending search		n.
+刷屏	shua'ping	4100	flood the screen|go viral		v.
+破防	po'fang	3600	emotionally overwhelmed		v.
+笑死	xiao'si	3800	hilarious|laughing to death		v.
+内卷	nei'juan	4400	involution|rat race		n./v.
+躺平	tang'ping	4100	lie flat		v.
+摸鱼	mo'yu	4300	slack off at work		v.
+加班	jia'ban	6400	work overtime		v.
+打卡	da'ka	5400	clock in|check in		v.
+通勤	tong'qin	4800	commute		v./n.
+外卖	wai'mai	7400	takeout|food delivery		n.
+点外卖	dian'wai'mai	4600	order takeout		v.
+快递	kuai'di	7600	express delivery|parcel		n.
+包邮	bao'you	4600	free shipping		v./adj.
+购物车	gou'wu'che	5200	shopping cart		n.
+优惠券	you'hui'quan	5200	coupon		n.
+满减	man'jian	3600	spend-and-save discount		n.
+秒杀	miao'sha	4200	flash sale|seckill		v./n.
+拼团	pin'tuan	3800	group buy		v./n.
+退货	tui'huo	4800	return goods		v.
+退款	tui'kuan	5400	refund		v./n.
+售后	shou'hou	5000	after-sales service		n.
+客服	ke'fu	6400	customer service		n.
+好评	hao'ping	5200	positive review		n.
+差评	cha'ping	4400	negative review		n.
+种草	zhong'cao	3900	recommend|inspire to buy		v.
+拔草	ba'cao	3100	buy wishlist item|lose interest		v.
+踩坑	cai'keng	3900	hit a pitfall		v.
+避坑	bi'keng	3800	avoid pitfalls		v.
+干货	gan'huo	4400	practical insights		n.
+高铁	gao'tie	6800	high-speed rail		n.
+动车	dong'che	5000	bullet train|EMU		n.
+地铁站	di'tie'zhan	5400	subway station		n.
+网约车	wang'yue'che	4600	ride-hailing car		n.
+导航	dao'hang	6200	navigation|navigate		n./v.
+充电宝	chong'dian'bao	5200	power bank		n.
+充电器	chong'dian'qi	5000	charger		n.
+数据线	shu'ju'xian	4800	data cable		n.
+蓝牙耳机	lan'ya'er'ji	4400	Bluetooth earphones		n.
+无线耳机	wu'xian'er'ji	4000	wireless earphones		n.
+新能源	xin'neng'yuan	6000	new energy		n.
+新能源汽车	xin'neng'yuan'qi'che	4800	new energy vehicle|EV		n.
+自动驾驶	zi'dong'jia'shi	5200	autonomous driving		n.
+碳中和	tan'zhong'he	4200	carbon neutrality		n.
+大数据	da'shu'ju	5800	big data		n.
+云计算	yun'ji'suan	5400	cloud computing		n.
+物联网	wu'lian'wang	4800	Internet of Things|IoT		n.
+区块链	qu'kuai'lian	4400	blockchain		n.
+元宇宙	yuan'yu'zhou	3600	metaverse		n.
+芯片	xin'pian	6200	chip|microchip		n.
+半导体	ban'dao'ti	5200	semiconductor		n.
+客户端	ke'hu'duan	5800	client|client app		n.
+服务端	fu'wu'duan	5200	server side		n.
+移动端	yi'dong'duan	5000	mobile end|mobile		n.
+桌面端	zhuo'mian'duan	4200	desktop client		n.
+浏览器	liu'lan'qi	6000	browser		n.
+安装包	an'zhuang'bao	4800	installer package		n.
+压缩包	ya'suo'bao	4500	archive|zip file		n.
+版本号	ban'ben'hao	4600	version number		n.
+更新日志	geng'xin'ri'zhi	3800	changelog|release notes		n.
+偏好设置	pian'hao'she'zhi	4200	preferences|settings		n.
+系统设置	xi'tong'she'zhi	4800	system settings		n.
+菜单栏	cai'dan'lan	4400	menu bar		n.
+状态栏	zhuang'tai'lan	4200	status bar		n.
+工具栏	gong'ju'lan	4300	toolbar		n.
+侧边栏	ce'bian'lan	3900	sidebar		n.
+任务栏	ren'wu'lan	4200	taskbar		n.
+进度条	jin'du'tiao	4100	progress bar		n.
+滚动条	gun'dong'tiao	3800	scrollbar		n.
+下拉框	xia'la'kuang	3600	dropdown menu		n.
+输入框	shu'ru'kuang	4800	input box|text field		n.
+密码框	mi'ma'kuang	3600	password field		n.
+弹窗	tan'chuang	5000	popup window|modal		n.
+浮窗	fu'chuang	4100	floating window		n.
+截图	jie'tu	6200	screenshot		n./v.
+截屏	jie'ping	4800	screen capture		n./v.
+录屏	lu'ping	4500	screen recording		n./v.
+水印	shui'yin	4200	watermark		n.
+打码	da'ma	3800	mosaic|censor		v.
+马赛克	ma'sai'ke	4100	mosaic		n.
+闪退	shan'tui	4600	crash on launch|app crash		v./n.
+卡顿	ka'dun	4800	stutter|lag|freeze		n./v.
+掉帧	diao'zhen	3800	frame drop		v./n.
+死机	si'ji	4400	system freeze|hang		v.
+重启	chong'qi	5600	restart|reboot		v.
+休眠	xiu'mian	4400	sleep|hibernate		v.
+唤醒	huan'xing	4600	wake up		v.
+锁屏	suo'ping	4500	lock screen		v./n.
+分屏	fen'ping	4000	split screen		v./n.
+全屏	quan'ping	4800	full screen		n./adj.
+投屏	tou'ping	4300	screen mirroring|cast		v.
+权限	quan'xian	5800	permission|privilege		n.
+授权	shou'quan	5400	authorize|authorization		v./n.
+扫码	sao'ma	5600	scan QR code		v.
+刷脸	shua'lian	3800	face recognition		v.
+指纹解锁	zhi'wen'jie'suo	3600	fingerprint unlock		n.
+双因素认证	shuang'yin'su'ren'zheng	2800	two-factor authentication		n.
+云同步	yun'tong'bu	4000	cloud sync		n.
+备份	bei'fen	5600	backup		v./n.
+缓存	huan'cun	5600	cache		n./v.
+刷新	shua'xin	5800	refresh		v.
+加载	jia'zai	5800	load|loading		v.
+卸载	xie'zai	4800	uninstall		v.
+覆盖安装	fu'gai'an'zhuang	3400	overwrite install		n.
+兼容	jian'rong	5400	compatible|compatibility		adj./v.
+兼容性	jian'rong'xing	4800	compatibility		n.
+健壮性	jian'zhuang'xing	3400	robustness		n.
+稳定性	wen'ding'xing	5000	stability		n.
+安全性	an'quan'xing	5200	security|safety		n.
+可读性	ke'du'xing	3800	readability		n.
+可维护性	ke'wei'hu'xing	3400	maintainability		n.
+重构	chong'gou	4600	refactor|refactoring		v./n.
+报错	bao'cuo	5200	report an error|error		v./n.
+排查	pai'cha	4800	troubleshoot|investigate		v.
+复现	fu'xian	4400	reproduce		v.
+定位问题	ding'wei'wen'ti	3600	locate the issue		phr.
+修复	xiu'fu	5600	fix|repair		v.
+上线	shang'xian	5400	go live|launch		v.
+下线	xia'xian	4200	take offline|deprecate		v.
+发版	fa'ban	3600	release a build		v.
+封版	feng'ban	2800	code freeze		v.
+需求	xu'qiu	6800	requirement|demand		n.
+排期	pai'qi	4000	schedule|timeline		n./v.
+评审	ping'shen	4600	review		v./n.
+联调	lian'diao	3900	joint debugging|integration test		v./n.
+压测	ya'ce	3500	stress test|load test		v./n.
+监控	jian'kong	5800	monitoring|monitor		n./v.
+告警	gao'jing	4200	alert|alarm		n.
+日志	ri'zhi	5400	log|logs		n.
+配置项	pei'zhi'xiang	3900	configuration option		n.
+配置文件	pei'zhi'wen'jian	4500	configuration file		n.
+默认值	mo'ren'zhi	4200	default value		n.
+字符串	zi'fu'chuan	5200	string		n.
+数组	shu'zu	5000	array		n.
+布尔值	bu'er'zhi	3200	boolean		n.
+指针	zhi'zhen	4400	pointer		n.
+结构体	jie'gou'ti	3800	struct		n.
+枚举	mei'ju	3800	enum|enumeration		n.
+接口	jie'kou	6200	interface|API		n.
+抽象类	chou'xiang'lei	3000	abstract class		n.
+继承	ji'cheng	4800	inheritance|inherit		v./n.
+封装	feng'zhuang	4500	encapsulation|encapsulate		v./n.
+初始化	chu'shi'hua	5200	initialize|initialization		v./n.
+实例化	shi'li'hua	3500	instantiate|instantiation		v./n.
+全局变量	quan'ju'bian'liang	3400	global variable		n.
+局部变量	ju'bu'bian'liang	3200	local variable		n.
+正则表达式	zheng'ze'biao'da'shi	4000	regular expression		n.
+数据库	shu'ju'ku	6200	database		n.
+数据表	shu'ju'biao	4000	database table		n.
+索引	suo'yin	4800	index		n.
+事务	shi'wu	4800	transaction|affairs		n.
+死循环	si'xun'huan	3800	infinite loop		n.
+递归	di'gui	4000	recursion|recursive		n.
+迭代	die'dai	4800	iterate|iteration		v./n.
+键值对	jian'zhi'dui	3400	key-value pair		n.
+语法高亮	yu'fa'gao'liang	3200	syntax highlighting		n.
+自动补全	zi'dong'bu'quan	3900	autocomplete		n.
+代码补全	dai'ma'bu'quan	3500	code completion		n.
+版本控制	ban'ben'kong'zhi	3600	version control		n.
+分支	fen'zhi	4800	branch		n.
+主分支	zhu'fen'zhi	3200	main branch		n.
+提交记录	ti'jiao'ji'lu	3500	commit history		n.
+工作区	gong'zuo'qu	3800	workspace|working tree		n.
+暂存区	zan'cun'qu	3000	staging area		n.
+医保	yi'bao	5400	medical insurance		n.
+社保	she'bao	5600	social security		n.
+公积金	gong'ji'jin	5200	housing provident fund		n.
+个税	ge'shui	4400	personal income tax		n.
+年终奖	nian'zhong'jiang	4600	year-end bonus		n.
+报销	bao'xiao	5400	reimbursement|reimburse		v./n.
+发票	fa'piao	5800	invoice|receipt		n.
+电子发票	dian'zi'fa'piao	4200	e-invoice		n.
+转账	zhuan'zhang	5600	transfer money		v./n.
+红包	hong'bao	5800	red packet|red envelope		n.
+抢红包	qiang'hong'bao	3800	grab red packets		v.
+身份证号	shen'fen'zheng'hao	4400	ID number		n.
+手机号	shou'ji'hao	6000	phone number|mobile number		n.
+微信号	wei'xin'hao	5200	WeChat ID		n.
+邮箱地址	you'xiang'di'zhi	4200	email address		n.
+收货地址	shou'huo'di'zhi	4600	shipping address		n.
+稍等一下	shao'deng'yi'xia	5200	wait a moment		phr.
+等一下	deng'yi'xia	5600	hold on|wait a second		phr.
+看一下	kan'yi'xia	5800	take a look		phr.
+试一下	shi'yi'xia	5400	give it a try		phr.
+改一下	gai'yi'xia	4800	modify it a bit		phr.
+修一下	xiu'yi'xia	4400	fix it up		phr.
+测一下	ce'yi'xia	4200	test it		phr.
+查一下	cha'yi'xia	4800	check it|look it up		phr.
+问一下	wen'yi'xia	5000	ask quickly		phr.
+说一下	shuo'yi'xia	4800	mention briefly		phr.
+发一下	fa'yi'xia	4800	send it over		phr.
+麻烦你	ma'fan'ni	4600	sorry to trouble you		phr.
+辛苦了	xin'ku'le	5400	thanks for your hard work		phr.
+不客气	bu'ke'qi	5600	you're welcome		phr.
+没关系	mei'guan'xi	6200	no problem|it's okay		phr.
+没问题	mei'wen'ti	6600	no problem		phr.
+不好意思	bu'hao'yi'si	6400	excuse me|sorry		phr.
+怎么回事	zen'me'hui'shi	5400	what's going on		phr.
+什么情况	shen'me'qing'kuang	5000	what's the situation		phr.
+有道理	you'dao'li	5000	makes sense		phr.
+没毛病	mei'mao'bing	4200	spot on|nothing wrong with that		phr.
+差不多	cha'bu'duo	6400	almost|about the same		adv./adj.
+来不及	lai'bu'ji	5200	not enough time|too late		v.
+来得及	lai'de'ji	4800	still have time		v.
+受不了	shou'bu'liao	5000	can't stand it		v.
+睡不着	shui'bu'zhao	4400	can't fall asleep		v.
+找不到	zhao'bu'dao	5200	can't find		v.
+看不见	kan'bu'jian	4800	can't see		v.
+听不见	ting'bu'jian	4400	can't hear		v.
+用不了	yong'bu'liao	4400	can't use|unusable		v.
+打不开	da'bu'kai	4800	won't open|can't open		v.
+登不上	deng'bu'shang	3800	can't log in		v.
+连不上	lian'bu'shang	4000	can't connect		v.
+切不了	qie'bu'liao	3400	can't switch		v.
+选不到	xuan'bu'dao	3400	can't select		v.
+搞不定	gao'bu'ding	4200	can't handle it		v.
+搞定了	gao'ding'le	4800	all set|done		phr.
+没必要	mei'bi'yao	5000	unnecessary		phr.
+无所谓	wu'suo'wei	5200	doesn't matter		phr.
+说不定	shuo'bu'ding	5000	maybe|perhaps		adv.
+怪不得	guai'bu'de	4600	no wonder		adv.
+难怪	nan'guai	5000	no wonder		adv.
+反正	fan'zheng	5600	anyway|in any case		adv.
+毕竟	bi'jing	5600	after all		adv.
+居然	ju'ran	5600	unexpectedly|actually		adv.
+竟然	jing'ran	5800	unexpectedly		adv.
+简直	jian'zhi	5200	simply|utterly		adv.
+干脆	gan'cui	4800	might as well|simply		adv./adj.
+顺便	shun'bian	5200	by the way|conveniently		adv.
+哪怕	na'pa	5200	even if		conj.
+万一	wan'yi	5000	just in case|what if		conj./n.
+其实	qi'shi	7200	actually|in fact		adv.
+确实	que'shi	7000	indeed|really		adv.
+好像	hao'xiang	6800	seem like		v./adv.
+觉得	jue'de	8500	feel|think		v.
+还是	hai'shi	8800	still|or|had better		adv./conj.
+或者	huo'zhe	7200	or|perhaps		conj.
+而且	er'qie	7600	moreover|and also		conj.
+但是	dan'shi	9200	but|however		conj.
+因为	yin'wei	8800	because		conj.
+所以	suo'yi	8600	so|therefore		conj.
+如果	ru'guo	8800	if		conj.
+虽然	sui'ran	7400	although		conj.
+不过	bu'guo	7200	however|only		conj./adv.
+然后	ran'hou	7600	then|afterwards		adv.
+已经	yi'jing	8800	already		adv.
+正在	zheng'zai	7400	in the process of|currently		adv.
+一直	yi'zhi	7400	always|all along		adv.
+一起	yi'qi	7800	together		adv.
+一下	yi'xia	8600	once|a bit		m.
+一点	yi'dian	7800	a little		m.
+一些	yi'xie	7800	some		m.
+一样	yi'yang	7800	same		adj.
+一般	yi'ban	7000	usually|general		adj./adv.
+一定	yi'ding	7600	definitely|must		adv./adj.
+应该	ying'gai	8200	should|ought to		aux.
+需要	xu'yao	8600	need|require		v./n.
+可以	ke'yi	9600	can|may|okay		aux./adj.
+可能	ke'neng	8400	possible|maybe		aux./n.
+没有	mei'you	9500	not have|there is not		v./adv.
+不是	bu'shi	9200	is not|no		v.
+不会	bu'hui	8200	won't|can't		v.
+不能	bu'neng	8400	cannot|must not		v.
+不要	bu'yao	8200	don't|do not want		v.
+不用	bu'yong	6800	no need		v.
+不知	bu'zhi	5600	not know		v.
+不知道	bu'zhi'dao	7600	don't know		phr.
+为什么	wei'shen'me	7800	why		pron.
+怎么样	zen'me'yang	6800	how is it|how about		pron.
+怎么	zen'me	8600	how|why		pron.
+什么	shen'me	9400	what		pron.
+哪里	na'li	6800	where		pron.
+哪个	na'ge	6800	which one		pron.
+哪些	na'xie	6200	which ones		pron.
+这个	zhe'ge	9400	this|this one		pron.
+那个	na'ge	8400	that|that one		pron.
+这些	zhe'xie	8000	these		pron.
+那些	na'xie	7400	those		pron.
+这里	zhe'li	7600	here		pron.
+那里	na'li	6800	there		pron.
+这样	zhe'yang	8200	like this|so		pron.
+那样	na'yang	6400	like that		pron.
+这么	zhe'me	7200	so|like this		pron.
+那么	na'me	7600	then|so		pron.
+现在	xian'zai	8800	now		n.
+今天	jin'tian	8200	today		n.
+明天	ming'tian	7400	tomorrow		n.
+昨天	zuo'tian	6800	yesterday		n.
+刚才	gang'cai	6000	just now		n.
+马上	ma'shang	6600	right away|immediately		adv.
+立刻	li'ke	5800	immediately		adv.
+终于	zhong'yu	6200	finally		adv.
+经常	jing'chang	6600	often		adv.
+平时	ping'shi	5800	usually|in normal times		n.
+最近	zui'jin	7000	recently|lately		n.
+目前	mu'qian	7400	currently|at present		n.
+之前	zhi'qian	7400	before|previously		n.
+之后	zhi'hou	7400	after|afterwards		n.
+以后	yi'hou	7400	in the future|after		n.
+以前	yi'qian	7000	before|formerly		n.
+时候	shi'hou	8000	time|moment		n.
+时间	shi'jian	8600	time		n.
+地方	di'fang	7600	place		n.
+问题	wen'ti	8800	problem|question|issue		n.
+方法	fang'fa	7800	method|way		n.
+方式	fang'shi	7600	way|manner|mode		n.
+方案	fang'an	7200	plan|solution|scheme		n.
+效果	xiao'guo	7600	effect|result		n.
+功能	gong'neng	7800	feature|function		n.
+使用	shi'yong	8200	use|usage		v.
+支持	zhi'chi	8000	support		v./n.
+设置	she'zhi	7400	settings|set up		v./n.
+配置	pei'zhi	6800	configuration|configure		v./n.
+默认	mo'ren	6200	default		adj./v.
+自动	zi'dong	7200	automatic|auto		adj./adv.
+手动	shou'dong	5200	manual|manually		adj./adv.
+简体	jian'ti	5400	Simplified Chinese		n.
+繁体	fan'ti	4800	Traditional Chinese		n.
+简体中文	jian'ti'zhong'wen	5400	Simplified Chinese		n.
+繁体中文	fan'ti'zhong'wen	4600	Traditional Chinese		n.
+输入法	shu'ru'fa	6400	input method|IME		n.
+中文输入法	zhong'wen'shu'ru'fa	4400	Chinese input method		n.
