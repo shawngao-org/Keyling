@@ -206,6 +206,9 @@ final class LLIMKInputController: IMKInputController {
         bridge.onAsyncSnapshot = { [weak self] snap in
             guard let self = self, let theme = self.bridge.getActiveTheme() else { return }
             self.panel.updateAsync(snapshot: snap, theme: theme)
+            if snap.translation_status == "not_found" {
+                self.triggerLocalOfflineNeuralFallbackIfNeeded(snapshot: snap)
+            }
         }
 
         panel.onSelectCandidate = { [weak self] absIdx in
@@ -630,52 +633,75 @@ final class LLIMKInputController: IMKInputController {
             syncSystemInputMode(mode: resp.snapshot.input_mode, client: effectiveClient)
         }
 
-        // If exact local dictionary missed a word/sentence, check local on-device neural MT:
-        // 1. Mozilla Bergamot WASM offline NMT (when enabled by user & model pair installed; works on macOS 13–26!)
-        // 2. Apple On-Device Offline Neural MT (macOS 26+ when language pack installed)
+        // If local dictionary missed when offline (`offline_not_found`) or after online plugins failed (`not_found`),
+        // rescue with on-device neural MT (Mozilla Bergamot WASM or Apple Translation.framework) using the
+        // reading-disambiguated query (`selected_translation_query`)! Never fire while `st == "loading"` so
+        // on-device NMT does not race and cancel Google Translate `dj=1` or OpenAI/Ollama AI translations.
         let st = resp.snapshot.translation_status
-        if (st == "loading" || st == "offline_not_found" || st == "not_found"),
-           !resp.snapshot.target_language_focused,
-           resp.snapshot.selected_index < resp.snapshot.candidates.count {
-            let selectedWord = resp.snapshot.candidates[resp.snapshot.selected_index].text
-            let sourceLang = resp.snapshot.source_lang
-            let targetLang = resp.snapshot.learning_target_lang
-            let useBergamot = bridge.getConfig()?.enable_bergamot_offline == true
-                && BergamotOfflineTranslator.shared.hasInstalledRoute(sourceLang: sourceLang, targetLang: targetLang)
+        if st == "offline_not_found" || st == "not_found" {
+            triggerLocalOfflineNeuralFallbackIfNeeded(snapshot: resp.snapshot)
+        }
+    }
 
-            if useBergamot {
-                BergamotOfflineTranslator.shared.translateOffline(
-                    text: selectedWord,
+    private func triggerLocalOfflineNeuralFallbackIfNeeded(snapshot: UiSnapshotDTO) {
+        guard !snapshot.target_language_focused,
+              snapshot.selected_index < snapshot.candidates.count else {
+            return
+        }
+        let selectedWord = snapshot.candidates[snapshot.selected_index].text
+        let sourceLang = snapshot.source_lang
+        let targetLang = snapshot.learning_target_lang
+        let queryText: String = {
+            if let q = snapshot.selected_translation_query, !q.isEmpty {
+                return q
+            }
+            return selectedWord
+        }()
+        let querySourceLang: String = {
+            if let ql = snapshot.selected_translation_query_lang, !ql.isEmpty {
+                return ql
+            }
+            return sourceLang
+        }()
+        if querySourceLang.lowercased() == targetLang.lowercased() {
+            return
+        }
+
+        let useBergamot = bridge.getConfig()?.enable_bergamot_offline == true
+            && BergamotOfflineTranslator.shared.hasInstalledRoute(sourceLang: querySourceLang, targetLang: targetLang)
+
+        if useBergamot {
+            BergamotOfflineTranslator.shared.translateOffline(
+                text: queryText,
+                sourceLang: querySourceLang,
+                targetLang: targetLang
+            ) { [weak self] translated in
+                guard let self = self, let translated = translated else { return }
+                if let updatedSnap = self.bridge.injectExternalTranslation(
+                    sourceText: selectedWord,
                     sourceLang: sourceLang,
-                    targetLang: targetLang
-                ) { [weak self] translated in
-                    guard let self = self, let translated = translated else { return }
-                    if let updatedSnap = self.bridge.injectExternalTranslation(
-                        sourceText: selectedWord,
-                        sourceLang: sourceLang,
-                        targetLang: targetLang,
-                        translation: translated,
-                        providerId: "bergamot-offline"
-                    ), let theme = self.bridge.getActiveTheme() {
-                        self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
-                    }
+                    targetLang: targetLang,
+                    translation: translated,
+                    providerId: "bergamot-offline"
+                ), let theme = self.bridge.getActiveTheme() {
+                    self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
                 }
-            } else {
-                AppleOfflineTranslator.shared.translateOfflineIfAvailable(
-                    text: selectedWord,
+            }
+        } else {
+            AppleOfflineTranslator.shared.translateOfflineIfAvailable(
+                text: queryText,
+                sourceLang: querySourceLang,
+                targetLang: targetLang
+            ) { [weak self] translated in
+                guard let self = self, let translated = translated else { return }
+                if let updatedSnap = self.bridge.injectExternalTranslation(
+                    sourceText: selectedWord,
                     sourceLang: sourceLang,
-                    targetLang: targetLang
-                ) { [weak self] translated in
-                    guard let self = self, let translated = translated else { return }
-                    if let updatedSnap = self.bridge.injectExternalTranslation(
-                        sourceText: selectedWord,
-                        sourceLang: sourceLang,
-                        targetLang: targetLang,
-                        translation: translated,
-                        providerId: "apple-offline-neural"
-                    ), let theme = self.bridge.getActiveTheme() {
-                        self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
-                    }
+                    targetLang: targetLang,
+                    translation: translated,
+                    providerId: "apple-offline-neural"
+                ), let theme = self.bridge.getActiveTheme() {
+                    self.panel.updateAsync(snapshot: updatedSnap, theme: theme)
                 }
             }
         }

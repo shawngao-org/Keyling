@@ -66,6 +66,9 @@ struct UiSnapshotDTO: Codable {
     let status_toast: String?
     let tab_shortcut_label: String
     let vocab_shortcut_label: String
+    let selected_candidate_reading: String?
+    let selected_translation_query: String?
+    let selected_translation_query_lang: String?
 }
 
 struct DictStatsDTO: Codable {
