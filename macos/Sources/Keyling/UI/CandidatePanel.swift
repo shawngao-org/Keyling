@@ -39,6 +39,7 @@ final class CandidateWindowManager {
     private var lastAppliedCornerRadius: Double = -1
     private var lastAppliedHasDecorations: Bool?
     private var lockedAboveCursor: Bool?
+    private var activeClientIsHighOverlay: Bool = false
     private var toastHideWorkItem: DispatchWorkItem?
     private var isAdjustingFrame = false
 
@@ -52,15 +53,17 @@ final class CandidateWindowManager {
             backing: .buffered,
             defer: false
         )
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // Use native macOS window compositor shadow (zero rectangular clipping around rounded corners)
         panel.hasShadow = true
+        // IMPORTANT: `isFloatingPanel = true` resets `panel.level` to `.floating` (3) in AppKit,
+        // so it MUST be set BEFORE assigning our high overlay `panel.level`!
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         panel.ignoresMouseEvents = false
 
         containerView = FirstMouseContainerView(frame: NSRect(x: 0, y: 0, width: 220, height: 52))
@@ -112,10 +115,16 @@ final class CandidateWindowManager {
         // Re-query immediately when a partial commit moved the caret forward (`anchorMoved == true`).
         let isContinuingComposition = !anchorMoved && hasSessionAnchor && wasVisible && wasComposing && !snapshot.preedit.isEmpty
         if !isContinuingComposition {
+            let levelInfo = Self.resolveWindowLevel(for: client)
+            activeClientIsHighOverlay = levelInfo.isHighOverlay
+            if panel.level != levelInfo.level {
+                panel.level = levelInfo.level
+            }
+
             if let client = client, let resolved = Self.resolveValidAnchorRect(from: client) {
                 lastAnchorRect = resolved
                 hasSessionAnchor = !snapshot.preedit.isEmpty
-            } else if client == nil || !Self.isValidAnchorRect(lastAnchorRect) {
+            } else if !hasSessionAnchor || !Self.isValidAnchorRect(lastAnchorRect) {
                 let mouse = NSEvent.mouseLocation
                 lastAnchorRect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
                 hasSessionAnchor = false
@@ -123,7 +132,7 @@ final class CandidateWindowManager {
         }
 
         syncRootViewAndLayout(snapshot: snapshot, theme: theme, wasVisible: wasVisible)
-        if !panel.isVisible {
+        if !panel.isVisible || !isContinuingComposition || activeClientIsHighOverlay {
             panel.orderFrontRegardless()
         }
 
@@ -156,9 +165,23 @@ final class CandidateWindowManager {
         toastHideWorkItem = nil
         lockedAboveCursor = nil
         hasSessionAnchor = false
+        lastAnchorRect = .zero
+        activeClientIsHighOverlay = false
         lastAppliedSize = .zero
         currentSnapshot = nil
         panel.orderOut(nil)
+    }
+
+    private func layoutBounds(for screen: NSScreen?) -> NSRect {
+        guard let screen = screen else {
+            return NSRect(x: 0, y: 0, width: 1440, height: 900)
+        }
+        // Full-screen screenshot overlays (QQ / WeChat / Snipaste) cover the menu bar and Dock;
+        // use the full screen frame so annotations near screen edges stay anchored to the caret.
+        if activeClientIsHighOverlay {
+            return screen.frame.insetBy(dx: 6, dy: 6)
+        }
+        return screen.visibleFrame
     }
 
     private func syncRootViewAndLayout(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO, wasVisible: Bool) {
@@ -175,7 +198,7 @@ final class CandidateWindowManager {
         )
 
         let screen = Self.screenFor(anchor: lastAnchorRect)
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleFrame = layoutBounds(for: screen)
         let maxW = max(240, visibleFrame.width - 16)
         let maxH = max(120, visibleFrame.height - 16)
 
@@ -226,7 +249,7 @@ final class CandidateWindowManager {
 
     private func clampedPanelSize(for fittingSize: CGSize) -> NSSize {
         let screen = Self.screenFor(anchor: lastAnchorRect)
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleFrame = layoutBounds(for: screen)
         let maxW = max(240, visibleFrame.width - 16)
         let maxH = max(120, visibleFrame.height - 16)
         return NSSize(
@@ -243,7 +266,7 @@ final class CandidateWindowManager {
     ) {
         guard fittingSize.width.isFinite && fittingSize.height.isFinite else { return }
         let screen = Self.screenFor(anchor: lastAnchorRect)
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleFrame = layoutBounds(for: screen)
         let size = clampedPanelSize(for: fittingSize)
 
         let origin = computeClampedOrigin(anchor: lastAnchorRect, panelSize: size, visibleFrame: visibleFrame)
@@ -323,6 +346,27 @@ final class CandidateWindowManager {
         return NSPoint(x: floor(x), y: floor(y))
     }
 
+    // MARK: - Window Level Resolution (Above Screenshot Overlays & Full-Screen Windows)
+
+    /// Computes a safe `NSWindow.Level` guaranteed to float above QQ/WeChat screenshot overlays
+    /// (`screenSaver` = 1000+), Spotlight/Raycast popups, modal sheets, and shielded full-screen windows,
+    /// while staying below the hardware cursor layer unless the client itself sits at `maximumWindow`.
+    static func resolveWindowLevel(for client: Any?) -> (level: NSWindow.Level, isHighOverlay: Bool) {
+        let shieldFloor = Int64(CGShieldingWindowLevel()) + 1
+        let maxAllowed = Int64(CGWindowLevelForKey(.maximumWindow))
+        let screenSaverThreshold = Int64(CGWindowLevelForKey(.screenSaverWindow))
+
+        var clientLevel: Int64 = 0
+        if let textInput = client as? IMKTextInput {
+            clientLevel = Int64(textInput.windowLevel())
+        }
+        let target = min(maxAllowed, max(shieldFloor, clientLevel + 2))
+        return (
+            level: NSWindow.Level(rawValue: Int(target)),
+            isHighOverlay: clientLevel >= screenSaverThreshold
+        )
+    }
+
     // MARK: - Shared Caret Anchor & Multi-Display Resolution
 
     static func resolveValidAnchorRect(from client: Any?) -> NSRect? {
@@ -333,7 +377,7 @@ final class CandidateWindowManager {
         //    whereas `firstRect(forCharacterRange:)` uses absolute document offsets!
         var rectAttr = NSRect.zero
         _ = textInput.attributes(forCharacterIndex: 0, lineHeightRectangle: &rectAttr)
-        if isValidAnchorRect(rectAttr) && rectAttr.height <= 120 {
+        if isValidAnchorRect(rectAttr) && rectAttr.height <= 240 {
             return normalizeAnchorRect(rectAttr)
         }
 
@@ -345,7 +389,7 @@ final class CandidateWindowManager {
                 forCharacterRange: NSRange(location: marked.location, length: 0),
                 actualRange: &actual
             )
-            if isValidAnchorRect(rectMarked) && rectMarked.height <= 120 {
+            if isValidAnchorRect(rectMarked) && rectMarked.height <= 240 {
                 return normalizeAnchorRect(rectMarked)
             }
         }
@@ -356,7 +400,7 @@ final class CandidateWindowManager {
                 forCharacterRange: NSRange(location: sel.location, length: 0),
                 actualRange: &actual
             )
-            if isValidAnchorRect(rectSel) && rectSel.height <= 120 {
+            if isValidAnchorRect(rectSel) && rectSel.height <= 240 {
                 return normalizeAnchorRect(rectSel)
             }
         }
@@ -379,8 +423,9 @@ final class CandidateWindowManager {
                 && rect.size.width.isFinite && rect.size.height.isFinite else {
             return false
         }
-        // Reject uninitialized `(0, 0)` or bottom-left degenerate origin returned by Electron/Qt before caret metrics are ready
-        if rect.origin.x <= 1 && rect.origin.y <= 1 {
+        // Reject uninitialized `(0, 0)` degenerate origin returned by Electron/Qt before caret metrics are ready,
+        // while preserving valid negative coordinates on secondary displays positioned left/below the primary display.
+        if abs(rect.origin.x) <= 1 && abs(rect.origin.y) <= 1 {
             return false
         }
         // Ensure point lies within or reasonably near at least one connected screen
@@ -397,7 +442,7 @@ final class CandidateWindowManager {
             x: rect.origin.x,
             y: rect.origin.y,
             width: max(rect.width, 1),
-            height: rect.height > 0 ? min(rect.height, 64) : 18
+            height: rect.height > 0 ? min(rect.height, 160) : 18
         )
     }
 

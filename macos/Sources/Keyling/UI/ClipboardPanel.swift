@@ -171,14 +171,16 @@ final class ClipboardPanelManager {
             backing: .buffered,
             defer: false
         )
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 3)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        // IMPORTANT: `isFloatingPanel = true` resets `panel.level` to `.floating` (3) in AppKit,
+        // so it MUST be set BEFORE assigning our high overlay `panel.level`!
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         panel.ignoresMouseEvents = false
 
         hostingView = FirstMouseHostingView(rootView: ClipboardHistoryPanelView(model: viewModel))
@@ -228,6 +230,11 @@ final class ClipboardPanelManager {
 
         // Hide candidate panel so both popups never overlap
         CandidateWindowManager.shared.hide()
+
+        let levelInfo = CandidateWindowManager.resolveWindowLevel(for: client)
+        if panel.level != levelInfo.level {
+            panel.level = levelInfo.level
+        }
 
         let cornerRadius = viewModel.theme?.layout.corner_radius ?? 12.0
         let panelSize = NSSize(width: 348, height: viewModel.items.isEmpty ? 210 : min(410, max(230, 84 + viewModel.items.count * 64)))
