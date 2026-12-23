@@ -1,8 +1,8 @@
 use crate::config::{AppConfig, InputMode, ShortcutConfig};
 use crate::punctuation::{PunctuationAndPairState, PunctuationOutcome};
 use llime_engine::{
-    chinese_to_pinyin_from_map, Candidate, CandidateKind, LanguageEngine, PinyinScheme,
-    StaticLexicon,
+    chinese_to_pinyin_from_map, Candidate, CandidateKind, DisambiguatedQuery, LanguageEngine,
+    PinyinScheme, StaticLexicon,
 };
 use llime_plugin::PluginManifest;
 use llime_storage::dict_sync::{
@@ -150,6 +150,15 @@ pub struct UiSnapshot {
     pub status_toast: Option<String>,
     pub tab_shortcut_label: String,
     pub vocab_shortcut_label: String,
+    /// Normalized Pinyin reading of the currently selected candidate (e.g. `"yue"` vs `"le"` for `乐`).
+    #[serde(default)]
+    pub selected_candidate_reading: String,
+    /// Disambiguated query text for external on-device neural engines (`"音乐"` for `乐 (yue)`, or candidate text).
+    #[serde(default)]
+    pub selected_translation_query: String,
+    /// Source language for `selected_translation_query` (`"zh-CN"` or `"en"`).
+    #[serde(default)]
+    pub selected_translation_query_lang: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,14 +183,26 @@ pub struct DictStats {
 #[derive(Debug, Clone)]
 enum AsyncTranslationState {
     Idle,
-    Loading { source_text: String, gen_id: u64 },
-    Ready { result: TranslationResult },
-    NotFound { source_text: String, gen_id: u64 },
+    Loading {
+        source_text: String,
+        source_reading: String,
+        gen_id: u64,
+    },
+    Ready {
+        result: TranslationResult,
+    },
+    NotFound {
+        source_text: String,
+        source_reading: String,
+        gen_id: u64,
+    },
 }
 
 struct PendingAsyncTranslation {
     gen_id: u64,
     source_text: String,
+    source_reading: String,
+    disambiguated: Option<DisambiguatedQuery>,
     source_lang: String,
     target_lang: String,
     mode: TranslationMode,
@@ -288,7 +309,7 @@ impl ImeRuntime {
         if let Ok(loaded) = storage.load_all() {
             engine.overlay.load_stats(loaded.user_words);
             for (p, n, c) in loaded.learned_bigrams {
-                engine.overlay.learned_bigrams.insert((p, n), c);
+                engine.overlay.insert_learned_bigram(p, n, c);
             }
             for v in loaded.vocab_entries {
                 vocab_keys.insert((v.source_word, v.target_lang));
@@ -349,26 +370,24 @@ impl ImeRuntime {
         let cedict_url = self.config.dict_cedict_source_url.clone();
 
         self.tokio_rt.spawn(async move {
-            // 1. Immediately hydrate bundled/cached Google 65k + CC-CEDICT off-thread (~230ms)
+            // 1. Immediately hydrate full embedded 285k+ Chinese lexicon + 80k+ bigrams + bundled/cached Google 65k & CC-CEDICT off-thread
             let (g_path, c_path) = resolve_dictionary_paths();
-            if g_path.is_some() || c_path.is_some() {
-                if let Ok(mut s) = status_msg.lock() {
-                    *s = "正在后台加载 Google 词库与双语词典...".to_string();
+            if let Ok(mut s) = status_msg.lock() {
+                *s = "正在后台加载现代词库与二元语法模型...".to_string();
+            }
+            let lex = tokio::task::spawn_blocking(move || {
+                StaticLexicon::load_with_external_dicts(g_path.as_deref(), c_path.as_deref())
+            })
+            .await;
+            if let Ok(loaded_lex) = lex {
+                let count = loaded_lex.entries.len();
+                let bi_count = loaded_lex.zh_to_en.len();
+                if let Ok(mut slot) = pending.lock() {
+                    *slot = Some((loaded_lex, None));
+                    pending_ready.store(true, Ordering::Release);
                 }
-                let lex = tokio::task::spawn_blocking(move || {
-                    StaticLexicon::load_with_external_dicts(g_path.as_deref(), c_path.as_deref())
-                })
-                .await;
-                if let Ok(loaded_lex) = lex {
-                    let count = loaded_lex.entries.len();
-                    let bi_count = loaded_lex.zh_to_en.len();
-                    if let Ok(mut slot) = pending.lock() {
-                        *slot = Some((loaded_lex, None));
-                        pending_ready.store(true, Ordering::Release);
-                    }
-                    if let Ok(mut s) = status_msg.lock() {
-                        *s = format!("已加载 {} 拼音词条 · {} 双语词条", count, bi_count);
-                    }
+                if let Ok(mut s) = status_msg.lock() {
+                    *s = format!("已加载 {} 拼音词条 · {} 双语词条", count, bi_count);
                 }
             }
 
@@ -513,8 +532,8 @@ impl ImeRuntime {
         self.punct_state.clear_pending_pair();
     }
 
-    /// Inject a platform-native on-device offline neural translation (e.g. Apple Translation.framework)
-    /// into the in-memory cache and refresh the active snapshot if the source word matches.
+    /// Inject a platform-native on-device offline neural translation (e.g. Apple Translation.framework / Bergamot)
+    /// into the reading-isolated cache and refresh the active snapshot if the source word & reading match.
     pub fn inject_external_translation(
         &mut self,
         source_text: &str,
@@ -525,6 +544,25 @@ impl ImeRuntime {
     ) -> UiSnapshot {
         let trimmed = translation.trim();
         if !trimmed.is_empty() {
+            let active_cand = self
+                .source_candidates
+                .get(self.selected_source_idx)
+                .filter(|c| c.text == source_text);
+            let active_reading = active_cand
+                .map(|c| StaticLexicon::normalize_reading_key(&c.reading_pinyin))
+                .unwrap_or_default();
+            let dq = if source_lang.starts_with("zh") {
+                Some(self.engine.disambiguate_zh_query(
+                    source_text,
+                    if active_reading.is_empty() {
+                        None
+                    } else {
+                        Some(active_reading.as_str())
+                    },
+                ))
+            } else {
+                None
+            };
             let phonetic = if target_lang.starts_with("zh") {
                 self.engine.chinese_to_pinyin(trimmed)
             } else if target_lang.starts_with("en") {
@@ -532,32 +570,40 @@ impl ImeRuntime {
             } else {
                 String::new()
             };
+            let pos = dq
+                .as_ref()
+                .map(|d| d.pos_hint.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "phrase".to_string());
+            let meaning = dq
+                .as_ref()
+                .map(|d| d.meaning_hint.clone())
+                .unwrap_or_default();
             let res = TranslationResult {
                 source_text: source_text.to_string(),
+                source_reading: active_reading,
                 source_lang: source_lang.to_string(),
                 target_lang: target_lang.to_string(),
                 translations: vec![trimmed.to_string()],
                 ipa: phonetic,
-                pos: "phrase".to_string(),
-                meaning: String::new(),
+                pos,
+                meaning,
                 example: String::new(),
                 polished: None,
                 grammar_note: None,
                 provider_id: provider_id.to_string(),
                 mode: self.config.translation_mode,
                 from_cache: false,
-                is_offline_fallback: false,
+                is_offline_fallback: !self.config.network_enabled,
             };
             self.translator.insert_cached_translation(res.clone());
-            if self
-                .source_candidates
-                .get(self.selected_source_idx)
-                .map(|c| c.text == source_text)
-                .unwrap_or(false)
+            if active_cand.is_some()
+                && !(self.config.translation_mode == TranslationMode::Ai && self.config.network_enabled)
             {
-                // Bump generation counter so any slower in-flight online request does not overwrite
-                // an already-completed local neural translation (Bergamot / Apple Offline).
-                self.translation_gen.fetch_add(1, Ordering::SeqCst);
+                // Bump generation counter only when offline or rescuing a failed online request
+                if !self.config.network_enabled {
+                    self.translation_gen.fetch_add(1, Ordering::SeqCst);
+                }
                 if let Ok(mut guard) = self.async_translation.lock() {
                     *guard = AsyncTranslationState::Ready { result: res };
                 }
@@ -679,6 +725,7 @@ impl ImeRuntime {
                     }
                     let raw = self.preedit.clone();
                     self.reset_composition();
+                    self.prev_committed_word = None;
                     self.punct_state.record_committed(&raw);
                     return self.response(true, Some(raw), 0, 0);
                 }
@@ -892,6 +939,7 @@ impl ImeRuntime {
 
                 if !self.preedit.is_empty() && !ch.is_ascii_alphanumeric() {
                     let committed = self.take_selected_commit_text();
+                    self.prev_committed_word = None;
                     let punct_out = self.punct_state.handle_char(
                         ch,
                         true,
@@ -917,6 +965,7 @@ impl ImeRuntime {
                 }
 
                 if !ch.is_ascii_alphanumeric() && !ch.is_whitespace() {
+                    self.prev_committed_word = None;
                     return self.apply_punctuation_or_pair(ch, true);
                 }
 
@@ -1029,12 +1078,18 @@ impl ImeRuntime {
         }
 
         let source_text = top.text.clone();
+        let source_reading = StaticLexicon::normalize_reading_key(&top.reading_pinyin);
         let source_lang = self.active_source_lang().to_string();
         let target_lang = self.active_target_lang().to_string();
         let mode = self.config.translation_mode;
-        let local_fallback = self.translator.translate_local_sync(
+        let local_fallback = self.translator.translate_local_sync_with_reading(
             &self.engine,
             &source_text,
+            if source_reading.is_empty() {
+                None
+            } else {
+                Some(source_reading.as_str())
+            },
             &source_lang,
             &target_lang,
             mode,
@@ -1056,10 +1111,24 @@ impl ImeRuntime {
             return;
         }
 
+        let disambiguated = if source_lang.starts_with("zh") {
+            Some(self.engine.disambiguate_zh_query(
+                &source_text,
+                if top.reading_pinyin.is_empty() {
+                    None
+                } else {
+                    Some(top.reading_pinyin.as_str())
+                },
+            ))
+        } else {
+            None
+        };
+
         // Mark explicitly as Loading so UI shows deterministic "正在查询翻译..." indicator
         if let Ok(mut guard) = self.async_translation.lock() {
             *guard = AsyncTranslationState::Loading {
                 source_text: source_text.clone(),
+                source_reading: source_reading.clone(),
                 gen_id,
             };
         }
@@ -1068,6 +1137,8 @@ impl ImeRuntime {
         self.pending_async_task = Some(PendingAsyncTranslation {
             gen_id,
             source_text,
+            source_reading,
+            disambiguated,
             source_lang,
             target_lang,
             mode,
@@ -1089,6 +1160,8 @@ impl ImeRuntime {
         let PendingAsyncTranslation {
             gen_id,
             source_text,
+            source_reading,
+            disambiguated,
             source_lang,
             target_lang,
             mode,
@@ -1103,7 +1176,15 @@ impl ImeRuntime {
                 return;
             }
             let res_opt = translator
-                .translate_async(local_fallback, &source_text, &source_lang, &target_lang, mode)
+                .translate_with_reading_async(
+                    local_fallback,
+                    &source_text,
+                    &source_reading,
+                    disambiguated.as_ref(),
+                    &source_lang,
+                    &target_lang,
+                    mode,
+                )
                 .await;
             if gen_counter.load(Ordering::SeqCst) != gen_id {
                 return;
@@ -1146,6 +1227,7 @@ impl ImeRuntime {
                     if let Ok(mut guard) = slot.lock() {
                         *guard = AsyncTranslationState::NotFound {
                             source_text: source_text.clone(),
+                            source_reading: source_reading.clone(),
                             gen_id,
                         };
                     }
@@ -1156,6 +1238,7 @@ impl ImeRuntime {
                 if let Ok(mut guard) = slot.lock() {
                     *guard = AsyncTranslationState::NotFound {
                         source_text: source_text.clone(),
+                        source_reading: source_reading.clone(),
                         gen_id,
                     };
                 }
@@ -1190,12 +1273,17 @@ impl ImeRuntime {
             return (None, "disabled".to_string());
         }
 
-        // 1. Check async enriched / loading / not_found state
+        let cand_reading_norm = StaticLexicon::normalize_reading_key(&cand.reading_pinyin);
+
+        // 1. Check async enriched / loading / not_found state (strictly matched by BOTH word & Pinyin reading!)
         let cur_gen = self.translation_gen.load(Ordering::SeqCst);
         if let Ok(guard) = self.async_translation.lock() {
             match &*guard {
                 AsyncTranslationState::Ready { result, .. }
-                    if result.source_text == cand.text && !result.translations.is_empty() =>
+                    if result.source_text == cand.text
+                        && StaticLexicon::normalize_reading_key(&result.source_reading)
+                            == cand_reading_norm
+                        && !result.translations.is_empty() =>
                 {
                     let phonetic = if result.ipa.is_empty() {
                         if self.active_target_lang().starts_with("zh") {
@@ -1233,13 +1321,23 @@ impl ImeRuntime {
                         "ready".to_string(),
                     );
                 }
-                AsyncTranslationState::Loading { source_text, gen_id }
-                    if source_text == &cand.text && *gen_id == cur_gen =>
+                AsyncTranslationState::Loading {
+                    source_text,
+                    source_reading,
+                    gen_id,
+                } if source_text == &cand.text
+                    && source_reading == &cand_reading_norm
+                    && *gen_id == cur_gen =>
                 {
                     return (None, "loading".to_string());
                 }
-                AsyncTranslationState::NotFound { source_text, gen_id }
-                    if source_text == &cand.text && *gen_id == cur_gen =>
+                AsyncTranslationState::NotFound {
+                    source_text,
+                    source_reading,
+                    gen_id,
+                } if source_text == &cand.text
+                    && source_reading == &cand_reading_norm
+                    && *gen_id == cur_gen =>
                 {
                     return (None, "not_found".to_string());
                 }
@@ -1247,10 +1345,15 @@ impl ImeRuntime {
             }
         }
 
-        // 2. Synchronous local bilingual dictionary lookup (<0.05ms, covers 100k+ CC-CEDICT + English core)
-        if let Some(tr) = self.translator.translate_local_sync(
+        // 2. Synchronous reading-aware local bilingual/multilingual dictionary lookup (<0.05ms)
+        if let Some(tr) = self.translator.translate_local_sync_with_reading(
             &self.engine,
             &cand.text,
+            if cand_reading_norm.is_empty() {
+                None
+            } else {
+                Some(cand_reading_norm.as_str())
+            },
             self.active_source_lang(),
             self.active_target_lang(),
             self.config.translation_mode,
@@ -1724,6 +1827,34 @@ impl ImeRuntime {
             )
         };
 
+        let (selected_candidate_reading, selected_translation_query, selected_translation_query_lang) =
+            if let Some(sel_cand) = self.source_candidates.get(self.selected_source_idx) {
+                let r_norm = StaticLexicon::normalize_reading_key(&sel_cand.reading_pinyin);
+                if self.active_source_lang().starts_with("zh") {
+                    let dq = self.engine.disambiguate_zh_query(
+                        &sel_cand.text,
+                        if r_norm.is_empty() {
+                            None
+                        } else {
+                            Some(sel_cand.reading_pinyin.as_str())
+                        },
+                    );
+                    (r_norm, dq.nmt_query_text, dq.nmt_query_lang)
+                } else {
+                    (
+                        r_norm,
+                        sel_cand.text.clone(),
+                        self.active_source_lang().to_string(),
+                    )
+                }
+            } else {
+                (
+                    String::new(),
+                    String::new(),
+                    self.active_source_lang().to_string(),
+                )
+            };
+
         UiSnapshot {
             visible: !self.preedit.is_empty() || self.status_toast.is_some(),
             preedit: self.preedit.clone(),
@@ -1754,6 +1885,9 @@ impl ImeRuntime {
             status_toast: self.status_toast.clone(),
             tab_shortcut_label: self.config.shortcuts.toggle_target_language.clone(),
             vocab_shortcut_label: self.config.shortcuts.toggle_vocab_bookmark.clone(),
+            selected_candidate_reading,
+            selected_translation_query,
+            selected_translation_query_lang,
         }
     }
 
@@ -1945,9 +2079,9 @@ impl ImeRuntime {
         // Reload SQLite user overlay (Gboard imports, vocab bookmarks, learned bigrams)
         if let Ok(loaded) = self.storage.load_all() {
             self.engine.overlay.load_stats(loaded.user_words);
-            self.engine.overlay.learned_bigrams.clear();
+            self.engine.overlay.clear_learned_bigrams();
             for (p, n, c) in loaded.learned_bigrams {
-                self.engine.overlay.learned_bigrams.insert((p, n), c);
+                self.engine.overlay.insert_learned_bigram(p, n, c);
             }
             self.vocab_keys.clear();
             for v in loaded.vocab_entries {
@@ -2881,5 +3015,91 @@ mod tests {
             assert!(r.handled);
         }
         assert_eq!(rt.snapshot().candidates[0].text, "中国");
+    }
+
+    #[test]
+    fn polyphone_reading_disambiguates_live_session_preview_across_languages_and_shuangpin() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.learning_target_lang = "en".to_string();
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // Helper: navigate candidate bar until `target_char` is highlighted
+        let select_word = |rt: &mut ImeRuntime, target_word: &str| {
+            for _ in 0..30 {
+                let s = rt.snapshot();
+                if s.candidates
+                    .get(s.selected_index)
+                    .map(|c| c.text == target_word)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let before_page = s.page;
+                let before_sel = s.selected_index;
+                rt.handle_key(&key_special("Right", false, false));
+                let after = rt.snapshot();
+                if after.selected_index == before_sel && after.page == before_page {
+                    rt.handle_key(&key_char("=")); // next page
+                }
+            }
+            panic!("could not locate '{}' in session candidates", target_word);
+        };
+
+        // 1. Type `yue` -> navigate to `乐` -> preview MUST be `music` (with `selected_translation_query == "音乐"`), NEVER `happy`!
+        for ch in "yue".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "乐");
+        let snap_yue_en = rt.snapshot();
+        assert_eq!(snap_yue_en.selected_candidate_reading, "yue");
+        assert_eq!(snap_yue_en.selected_translation_query, "音乐");
+        let prev_yue_en = snap_yue_en.translation_preview.expect("乐(yue) preview");
+        assert_eq!(prev_yue_en.primary_translation, "music");
+        assert_eq!(prev_yue_en.ipa, "/ˈmjuːzɪk/");
+        assert!(prev_yue_en.meaning.contains("yuè"));
+
+        // Switch target language to Japanese (`ja`) on the fly -> `音楽` (`ongaku`)!
+        let mut ja_cfg = rt.config.clone();
+        ja_cfg.learning_target_lang = "ja".to_string();
+        rt.update_config(ja_cfg);
+        for ch in "yue".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "乐");
+        let prev_yue_ja = rt.snapshot().translation_preview.expect("乐(yue) -> ja");
+        assert_eq!(prev_yue_ja.primary_translation, "音楽");
+        assert_eq!(prev_yue_ja.ipa, "ongaku");
+        rt.reset_composition();
+
+        // 2. Now type `le` -> navigate to `乐` -> preview MUST be `楽しい` in Japanese & `happy` in English (zero cache bleed!)
+        for ch in "le".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "乐");
+        let snap_le_ja = rt.snapshot();
+        assert_eq!(snap_le_ja.selected_candidate_reading, "le");
+        assert_eq!(snap_le_ja.selected_translation_query, "快乐");
+        assert_eq!(
+            snap_le_ja.translation_preview.unwrap().primary_translation,
+            "楽しい"
+        );
+        rt.reset_composition();
+
+        // 3. Xiaohe Shuangpin (`yt` = `yue`) -> `乐` -> `音楽` (Japanese) / `musique` (French)!
+        let mut sp_fr_cfg = rt.config.clone();
+        sp_fr_cfg.pinyin_scheme = PinyinScheme::Xiaohe;
+        sp_fr_cfg.learning_target_lang = "fr".to_string();
+        rt.update_config(sp_fr_cfg);
+        for ch in "yt".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "乐");
+        let snap_sp_fr = rt.snapshot();
+        assert_eq!(snap_sp_fr.selected_candidate_reading, "yue");
+        assert_eq!(
+            snap_sp_fr.translation_preview.unwrap().primary_translation,
+            "musique"
+        );
     }
 }
