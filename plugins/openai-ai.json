@@ -1,7 +1,7 @@
 {
   "id": "openai-compatible",
   "name": "OpenAI-Compatible AI Translator",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "kind": "ai",
   "enabled": false,
   "priority": 90,
@@ -15,8 +15,8 @@
       "Content-Type": "application/json",
       "Authorization": "Bearer {{secret.api_key}}"
     },
-    "body_template": "{\"model\":\"{{config.model|gpt-4o-mini}}\",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":\"Translate from {{source_lang}} to {{target_lang}}. Return concise JSON: {\\\"translation\\\":\\\"...\\\",\\\"ipa\\\":\\\"...\\\",\\\"pos\\\":\\\"...\\\",\\\"meaning\\\":\\\"...\\\",\\\"polish\\\":\\\"...\\\"}\"},{\"role\":\"user\",\"content\":\"{{text_json}}\"}]}",
-    "timeout_ms": 4000,
+    "body_template": "{\"model\":\"{{config.model|gpt-4o-mini}}\",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":\"Translate accurately from {{source_lang}} to {{target_lang}}, strictly respecting any specified pronunciation/polyphone reading. Return concise JSON only: {\\\"translation\\\":\\\"...\\\",\\\"translations\\\":[\\\"...\\\"],\\\"ipa\\\":\\\"phonetic/IPA/Romaji/Pinyin in target language\\\",\\\"pos\\\":\\\"...\\\",\\\"meaning\\\":\\\"...\\\",\\\"polish\\\":\\\"...\\\"}\"},{\"role\":\"user\",\"content\":\"{{text_json}}{{reading_hint_json}}\"}]}",
+    "timeout_ms": 4500,
     "response_path": "choices.0.message.content"
   }
 }

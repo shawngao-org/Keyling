@@ -328,6 +328,27 @@ impl PluginManager {
         target_lang: &str,
         network_enabled: bool,
     ) -> Result<(String, PluginTranslationOutput), PluginError> {
+        self.execute_plugins_with_hint_async(
+            kind,
+            text,
+            "",
+            source_lang,
+            target_lang,
+            network_enabled,
+        )
+        .await
+    }
+
+    /// Execute enabled plugins with optional pronunciation/polyphone disambiguation hint for AI LLMs.
+    pub async fn execute_plugins_with_hint_async(
+        &self,
+        kind: PluginKind,
+        text: &str,
+        reading_hint: &str,
+        source_lang: &str,
+        target_lang: &str,
+        network_enabled: bool,
+    ) -> Result<(String, PluginTranslationOutput), PluginError> {
         let mut saw_network_blocked = false;
         for plugin in &self.plugins {
             if !plugin.enabled || plugin.kind != kind {
@@ -364,6 +385,7 @@ impl PluginManager {
                         *timeout_ms,
                         response_path,
                         text,
+                        reading_hint,
                         source_lang,
                         target_lang,
                         &cfg,
@@ -394,11 +416,12 @@ impl PluginManager {
         timeout_ms: u64,
         response_path: &str,
         text: &str,
+        reading_hint: &str,
         source_lang: &str,
         target_lang: &str,
         cfg: &PluginSecretsAndConfig,
     ) -> Result<PluginTranslationOutput, PluginError> {
-        let url = render_template(url_tpl, text, source_lang, target_lang, cfg);
+        let url = render_template_with_hint(url_tpl, text, reading_hint, source_lang, target_lang, cfg);
         let req_method = match method.to_ascii_uppercase().as_str() {
             "POST" => reqwest::Method::POST,
             "PUT" => reqwest::Method::PUT,
@@ -410,11 +433,11 @@ impl PluginManager {
             .timeout(Duration::from_millis(timeout_ms));
 
         for (k, v) in headers {
-            let rendered = render_template(v, text, source_lang, target_lang, cfg);
+            let rendered = render_template_with_hint(v, text, reading_hint, source_lang, target_lang, cfg);
             req = req.header(k, rendered);
         }
         if let Some(bt) = body_tpl {
-            let body = render_template(bt, text, source_lang, target_lang, cfg);
+            let body = render_template_with_hint(bt, text, reading_hint, source_lang, target_lang, cfg);
             req = req.body(body);
         }
 
@@ -437,11 +460,11 @@ impl PluginManager {
                     )
                     .timeout(Duration::from_millis(timeout_ms));
                 for (k, v) in headers {
-                    let rendered = render_template(v, text, source_lang, target_lang, cfg);
+                    let rendered = render_template_with_hint(v, text, reading_hint, source_lang, target_lang, cfg);
                     retry_req = retry_req.header(k, rendered);
                 }
                 if let Some(bt) = body_tpl {
-                    let body = render_template(bt, text, source_lang, target_lang, cfg);
+                    let body = render_template_with_hint(bt, text, reading_hint, source_lang, target_lang, cfg);
                     retry_req = retry_req.body(body);
                 }
                 retry_req.send().await?
@@ -541,8 +564,23 @@ pub fn render_template(
     target_lang: &str,
     cfg: &PluginSecretsAndConfig,
 ) -> String {
+    render_template_with_hint(tpl, text, "", source_lang, target_lang, cfg)
+}
+
+pub fn render_template_with_hint(
+    tpl: &str,
+    text: &str,
+    reading_hint: &str,
+    source_lang: &str,
+    target_lang: &str,
+    cfg: &PluginSecretsAndConfig,
+) -> String {
     let encoded = urlencoding::encode(text);
     let json_escaped = serde_json::to_string(text)
+        .unwrap_or_else(|_| "\"\"".into())
+        .trim_matches('"')
+        .to_string();
+    let hint_json = serde_json::to_string(reading_hint)
         .unwrap_or_else(|_| "\"\"".into())
         .trim_matches('"')
         .to_string();
@@ -551,6 +589,8 @@ pub fn render_template(
         .replace("{{text_urlencoded}}", &encoded)
         .replace("{{text_json}}", &json_escaped)
         .replace("{{text}}", text)
+        .replace("{{reading_hint_json}}", &hint_json)
+        .replace("{{reading_hint}}", reading_hint)
         .replace("{{source_lang}}", source_lang)
         .replace("{{target_lang}}", target_lang);
 
@@ -658,9 +698,103 @@ pub fn parse_translation_payload(raw: &str) -> Result<PluginTranslationOutput, P
     {
         return Err(PluginError::EmptyResult);
     }
-    // Check if the payload itself is structured JSON (e.g., from AI or JS plugin)
-    if trimmed.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+    // Check if the payload itself is structured JSON (Google `dj=1` dictionary+MT, AI JSON, or JS plugin)
+    let json_candidate = extract_markdown_json_block(trimmed);
+    if json_candidate.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_candidate) {
+            // 1. Google Translate `dj=1` structured response (`sentences` + `dict` + `alternative_translations` + `translit`)
+            if let Some(sentences) = v.get("sentences").and_then(|x| x.as_array()) {
+                let mut primary = String::new();
+                let mut translit = String::new();
+                for item in sentences {
+                    if let Some(t) = item.get("trans").and_then(|x| x.as_str()) {
+                        primary.push_str(t);
+                    }
+                    if let Some(rm) = item.get("translit").and_then(|x| x.as_str()) {
+                        if !rm.trim().is_empty() {
+                            if !translit.is_empty() {
+                                translit.push(' ');
+                            }
+                            translit.push_str(rm.trim());
+                        }
+                    }
+                }
+                let primary_trimmed = primary.trim().to_string();
+                let mut translations: Vec<String> = Vec::new();
+                if !primary_trimmed.is_empty() {
+                    translations.push(primary_trimmed.clone());
+                }
+
+                let mut pos = String::new();
+                if let Some(dict_arr) = v.get("dict").and_then(|x| x.as_array()) {
+                    for d_entry in dict_arr {
+                        if pos.is_empty() {
+                            if let Some(p) = d_entry.get("pos").and_then(|x| x.as_str()) {
+                                pos = p.trim().to_string();
+                            }
+                        }
+                        if let Some(terms) = d_entry.get("terms").and_then(|x| x.as_array()) {
+                            for term in terms {
+                                if let Some(s) = term.as_str() {
+                                    let st = s.trim();
+                                    if !st.is_empty()
+                                        && !translations.iter().any(|e| e.eq_ignore_ascii_case(st))
+                                    {
+                                        translations.push(st.to_string());
+                                        if translations.len() >= 5 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if translations.len() >= 5 {
+                            break;
+                        }
+                    }
+                }
+
+                // Single-phrase alternative translations (for non-English targets like Japanese/Korean/French/German)
+                if translations.len() < 4 {
+                    if let Some(alt_arr) = v.get("alternative_translations").and_then(|x| x.as_array()) {
+                        if alt_arr.len() == 1 {
+                            if let Some(alts) = alt_arr[0].get("alternative").and_then(|x| x.as_array()) {
+                                for alt in alts {
+                                    if let Some(w) = alt.get("word_postproc").and_then(|x| x.as_str()) {
+                                        let wt = w.trim();
+                                        if !wt.is_empty()
+                                            && !translations.iter().any(|e| e.eq_ignore_ascii_case(wt))
+                                        {
+                                            translations.push(wt.to_string());
+                                            if translations.len() >= 4 {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !translations.is_empty() {
+                    let ipa = if !translit.is_empty()
+                        && !translit.eq_ignore_ascii_case(&translations[0])
+                    {
+                        translit
+                    } else {
+                        String::new()
+                    };
+                    return Ok(PluginTranslationOutput {
+                        translations,
+                        ipa,
+                        pos,
+                        ..Default::default()
+                    });
+                }
+            }
+
+            // 2. AI or JS structured JSON payload (`translation` / `translations`)
             let mut translations = Vec::new();
             if let Some(t) = v.get("translation").and_then(|x| x.as_str()) {
                 if !t.trim().is_empty() {
@@ -670,8 +804,9 @@ pub fn parse_translation_payload(raw: &str) -> Result<PluginTranslationOutput, P
             if let Some(arr) = v.get("translations").and_then(|x| x.as_array()) {
                 for item in arr {
                     if let Some(s) = item.as_str() {
-                        if !s.trim().is_empty() && !translations.iter().any(|e| e == s) {
-                            translations.push(s.trim().to_string());
+                        let st = s.trim();
+                        if !st.is_empty() && !translations.iter().any(|e| e.eq_ignore_ascii_case(st)) {
+                            translations.push(st.to_string());
                         }
                     }
                 }
@@ -719,6 +854,22 @@ pub fn parse_translation_payload(raw: &str) -> Result<PluginTranslationOutput, P
         translations: vec![trimmed.to_string()],
         ..Default::default()
     })
+}
+
+/// Strip optional ```json ... ``` markdown code fences often wrapped by OpenAI-compatible LLMs!
+fn extract_markdown_json_block(raw: &str) -> &str {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("```") {
+        let after_lang = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest)
+            .trim_start();
+        if let Some(end) = after_lang.rfind("```") {
+            return after_lang[..end].trim();
+        }
+    }
+    s
 }
 
 #[cfg(test)]
@@ -771,5 +922,41 @@ mod tests {
             false, // network OFF!
         ));
         assert!(matches!(res, Err(PluginError::NetworkBlocked)));
+    }
+
+    #[test]
+    fn parses_google_dj1_dictionary_translit_and_fenced_ai_json() {
+        let dj1_ja = r#"{"sentences":[{"trans":"音楽","orig":"音乐","backend":10},{"translit":"Ongaku","src_translit":"Yīnyuè"}],"src":"zh-CN"}"#;
+        let out_ja = parse_translation_payload(dj1_ja).unwrap();
+        assert_eq!(out_ja.translations, vec!["音楽"]);
+        assert_eq!(out_ja.ipa, "Ongaku");
+
+        let dj1_en = r#"{"sentences":[{"trans":"music","orig":"音乐","backend":10},{"src_translit":"Yīnyuè"}],"dict":[{"pos":"名词","terms":["music","musical","melody"]}]}"#;
+        let out_en = parse_translation_payload(dj1_en).unwrap();
+        assert_eq!(out_en.translations, vec!["music", "musical", "melody"]);
+        assert_eq!(out_en.pos, "名词");
+        assert!(out_en.ipa.is_empty());
+
+        let dj1_alt = r#"{"sentences":[{"trans":"幸福","orig":"快乐"},{"translit":"Kōfuku"}],"alternative_translations":[{"src_phrase":"快乐","alternative":[{"word_postproc":"幸福"},{"word_postproc":"しあわせ"}]}]}"#;
+        let out_alt = parse_translation_payload(dj1_alt).unwrap();
+        assert_eq!(out_alt.translations, vec!["幸福", "しあわせ"]);
+        assert_eq!(out_alt.ipa, "Kōfuku");
+
+        let fenced_ai = "```json\n{\"translation\":\"music\",\"translations\":[\"music\",\"melody\"],\"ipa\":\"/ˈmjuːzɪk/\",\"pos\":\"n.\"}\n```";
+        let out_ai = parse_translation_payload(fenced_ai).unwrap();
+        assert_eq!(out_ai.translations, vec!["music", "melody"]);
+        assert_eq!(out_ai.ipa, "/ˈmjuːzɪk/");
+        assert_eq!(out_ai.pos, "n.");
+
+        let cfg = PluginSecretsAndConfig::default();
+        let rendered = render_template_with_hint(
+            "{\"content\":\"{{text_json}}{{reading_hint_json}}\"}",
+            "乐",
+            " (Mandarin pronunciation: [yuè]; sense: 音乐)",
+            "zh-CN",
+            "ja",
+            &cfg,
+        );
+        assert!(rendered.contains("乐 (Mandarin pronunciation: [yuè]; sense: 音乐)"));
     }
 }

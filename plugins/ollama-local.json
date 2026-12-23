@@ -1,7 +1,7 @@
 {
   "id": "ollama-local",
   "name": "Ollama Local LLM",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "kind": "ai",
   "enabled": false,
   "priority": 80,
@@ -14,8 +14,8 @@
     "headers": {
       "Content-Type": "application/json"
     },
-    "body_template": "{\"model\":\"{{config.model|qwen2.5:3b}}\",\"stream\":false,\"prompt\":\"Translate '{{text_json}}' from {{source_lang}} to {{target_lang}}. Reply with the concise translation only.\"}",
-    "timeout_ms": 4000,
+    "body_template": "{\"model\":\"{{config.model|qwen2.5:3b}}\",\"stream\":false,\"prompt\":\"Translate '{{text_json}}'{{reading_hint_json}} from {{source_lang}} to {{target_lang}}, strictly following the given pronunciation/sense if provided. Reply with the concise translation only.\"}",
+    "timeout_ms": 4500,
     "response_path": "response"
   }
 }

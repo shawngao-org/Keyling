@@ -1,7 +1,7 @@
 {
   "id": "google-translate",
   "name": "Google Translate",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "kind": "traditional",
   "enabled": true,
   "priority": 100,
@@ -10,11 +10,11 @@
   "runtime": {
     "type": "http",
     "method": "GET",
-    "url": "https://translate.googleapis.com/translate_a/single?client=gtx&sl={{source_lang}}&tl={{target_lang}}&dt=t&q={{text_urlencoded}}",
+    "url": "https://translate.googleapis.com/translate_a/single?client=gtx&sl={{source_lang}}&tl={{target_lang}}&hl={{target_lang}}&dt=t&dt=bd&dt=at&dt=rm&dj=1&q={{text_urlencoded}}",
     "headers": {
-      "User-Agent": "Keyling/0.3"
+      "User-Agent": "Keyling/0.6"
     },
-    "timeout_ms": 1800,
-    "response_path": "0.*.0"
+    "timeout_ms": 2000,
+    "response_path": ""
   }
 }
