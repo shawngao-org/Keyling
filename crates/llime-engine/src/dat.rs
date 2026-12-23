@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 /// Compact Double-Array Trie (DAT) mapping ASCII/UTF-8 byte keys to lists of entry IDs.
 /// Provides O(key_len) exact lookup and fast prefix traversal with minimal memory footprint.
@@ -31,44 +31,72 @@ impl DoubleArrayTrie {
 
     /// Build a Double-Array Trie from `(key, value_id)` pairs.
     pub fn build<'a>(items: impl IntoIterator<Item = (&'a str, u32)>) -> Self {
-        // Group values by key in sorted order so we can construct a compact trie first.
-        let mut grouped: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
-        for (k, v) in items {
-            if k.is_empty() {
-                continue;
-            }
-            let bucket = grouped.entry(k.as_bytes().to_vec()).or_default();
-            if !bucket.contains(&v) {
-                bucket.push(v);
+        // Sort `(key, seq, value_id)` in-place without per-item Vec<u8> or BTreeMap node allocations!
+        let mut raw_pairs: Vec<(&'a str, u32, u32)> = Vec::new();
+        for (seq, (k, v)) in items.into_iter().enumerate() {
+            if !k.is_empty() {
+                raw_pairs.push((k, seq as u32, v));
             }
         }
-
-        if grouped.is_empty() {
+        if raw_pairs.is_empty() {
             return Self::new_empty();
         }
+        raw_pairs.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
 
         #[derive(Default)]
         struct TempNode {
-            children: BTreeMap<u8, usize>,
+            children: Vec<(u8, usize)>,
             vals: Vec<u32>,
         }
 
-        let mut nodes = vec![TempNode::default()];
-        for (key, vals) in grouped {
+        let mut nodes = Vec::with_capacity((raw_pairs.len() / 2).max(64));
+        nodes.push(TempNode::default());
+
+        let mut idx = 0usize;
+        let mut seen_large = std::collections::HashSet::new();
+        while idx < raw_pairs.len() {
+            let key = raw_pairs[idx].0;
+            let mut end = idx + 1;
+            while end < raw_pairs.len() && raw_pairs[end].0 == key {
+                end += 1;
+            }
+
+            let run_len = end - idx;
+            let mut vals = Vec::with_capacity(run_len);
+            if run_len <= 32 {
+                for &(_, _, v) in &raw_pairs[idx..end] {
+                    if !vals.contains(&v) {
+                        vals.push(v);
+                    }
+                }
+            } else {
+                seen_large.clear();
+                for &(_, _, v) in &raw_pairs[idx..end] {
+                    if seen_large.insert(v) {
+                        vals.push(v);
+                    }
+                }
+            }
+
+            // Keys arrive in strictly increasing lexicographical order, so child bytes at any
+            // prefix node are monotonically non-decreasing (`children.last()` is O(1) and stays sorted!).
             let mut cur = 0usize;
-            for b in key {
-                let next = if let Some(&idx) = nodes[cur].children.get(&b) {
-                    idx
-                } else {
-                    let idx = nodes.len();
-                    nodes.push(TempNode::default());
-                    nodes[cur].children.insert(b, idx);
-                    idx
+            for &b in key.as_bytes() {
+                let next = match nodes[cur].children.last() {
+                    Some(&(last_b, child_idx)) if last_b == b => child_idx,
+                    _ => {
+                        let new_idx = nodes.len();
+                        nodes.push(TempNode::default());
+                        nodes[cur].children.push((b, new_idx));
+                        new_idx
+                    }
                 };
                 cur = next;
             }
             nodes[cur].vals = vals;
+            idx = end;
         }
+        drop(raw_pairs);
 
         let init_cap = (nodes.len() * 2).max(1024).next_power_of_two();
         let mut dat = Self {
@@ -141,12 +169,12 @@ impl DoubleArrayTrie {
         };
 
         // BFS placement for cache-friendly, compact base values.
-        let mut queue = std::collections::VecDeque::new();
+        let mut queue = VecDeque::new();
         queue.push_back((0usize, 0usize)); // (temp_node_idx, dat_state)
 
         while let Some((t_idx, state)) = queue.pop_front() {
             if !nodes[t_idx].vals.is_empty() {
-                dat.values.push(nodes[t_idx].vals.clone());
+                dat.values.push(std::mem::take(&mut nodes[t_idx].vals));
                 dat.terminal[state] = dat.values.len() as u32;
             }
 
@@ -155,11 +183,7 @@ impl DoubleArrayTrie {
                 continue;
             }
 
-            let edges: Vec<(u8, usize)> = nodes[t_idx]
-                .children
-                .iter()
-                .map(|(&b, &child)| (b, child))
-                .collect();
+            let edges = std::mem::take(&mut nodes[t_idx].children);
             let first_code = (edges[0].0 as usize) + 1;
             let last_code = (edges.last().unwrap().0 as usize) + 1;
 

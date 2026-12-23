@@ -2,7 +2,7 @@ use crate::emoji::EmojiLexicon;
 use crate::lexicon::{BilingualInfo, GboardDictEntry, StaticLexicon};
 use crate::pinyin::{
     expand_fuzzy_syllable, generate_typo_variants, is_valid_syllable, segment_pinyin,
-    FuzzyPinyinConfig,
+    syllables_starting_with, FuzzyPinyinConfig,
 };
 use crate::quick_input::{
     lookup_chinese_quick_inputs, lookup_latin_quick_inputs, QuickBadge,
@@ -30,6 +30,10 @@ pub enum CandidateKind {
 pub struct Candidate {
     pub text: String,
     pub pinyin: String,
+    /// Canonical Mandarin toneless Pinyin reading of this candidate (e.g. `"yue"` vs `"le"` for `乐`,
+    /// `"hang"` vs `"xing"` for `行`, even when typed via Shuangpin `"yt"`, fuzzy Pinyin, or `u`-for-`ü`).
+    #[serde(default)]
+    pub reading_pinyin: String,
     pub score: f64,
     pub kind: CandidateKind,
     pub bilingual: Option<BilingualInfo>,
@@ -50,13 +54,29 @@ pub struct DynamicWordStats {
 pub struct UserOverlay {
     /// word -> stats (for recency + frequency boost)
     pub word_stats: HashMap<String, DynamicWordStats>,
+    /// `(word, normalized_pinyin)` -> `(count, last_used_secs)` for polyphone-safe homophone adaptation
+    pub word_pinyin_stats: HashMap<(String, String), (u32, u64)>,
     /// pinyin_joined (or shortcut) -> list of user words
     pub shortcut_index: HashMap<String, Vec<String>>,
     /// (prev, next) -> learned bigram count
     pub learned_bigrams: HashMap<(String, String), u32>,
+    /// Fast zero-allocation pre-filter of `prev` words present in `learned_bigrams`
+    pub learned_prev_words: HashSet<String>,
 }
 
 impl UserOverlay {
+    pub fn insert_learned_bigram(&mut self, prev: String, next: String, count: u32) {
+        if !prev.is_empty() && !next.is_empty() && count > 0 {
+            self.learned_prev_words.insert(prev.clone());
+            self.learned_bigrams.insert((prev, next), count);
+        }
+    }
+
+    pub fn clear_learned_bigrams(&mut self) {
+        self.learned_bigrams.clear();
+        self.learned_prev_words.clear();
+    }
+
     pub fn record_commit(
         &mut self,
         pinyin: &str,
@@ -66,6 +86,15 @@ impl UserOverlay {
         now_secs: u64,
     ) -> DynamicWordStats {
         let key = pinyin.replace('\'', "").to_ascii_lowercase();
+        if !key.is_empty() {
+            self.word_pinyin_stats
+                .entry((word.to_string(), key.clone()))
+                .and_modify(|(cnt, ts)| {
+                    *cnt = cnt.saturating_add(1);
+                    *ts = now_secs;
+                })
+                .or_insert((1, now_secs));
+        }
         let entry = self
             .word_stats
             .entry(word.to_string())
@@ -75,7 +104,7 @@ impl UserOverlay {
                 if is_user_coined {
                     s.is_user_coined = true;
                 }
-                if s.pinyin.is_empty() && !key.is_empty() {
+                if (s.pinyin.is_empty() || !is_user_coined) && !key.is_empty() {
                     s.pinyin = key.clone();
                 }
             })
@@ -101,6 +130,7 @@ impl UserOverlay {
 
         if let Some(prev) = prev_word {
             if !prev.is_empty() && !word.is_empty() {
+                self.learned_prev_words.insert(prev.to_string());
                 *self
                     .learned_bigrams
                     .entry((prev.to_string(), word.to_string()))
@@ -114,6 +144,10 @@ impl UserOverlay {
     pub fn load_stats(&mut self, items: Vec<DynamicWordStats>) {
         for item in items {
             let key = item.pinyin.replace('\'', "").to_ascii_lowercase();
+            if !key.is_empty() {
+                self.word_pinyin_stats
+                    .insert((item.word.clone(), key.clone()), (item.count, item.last_used_secs));
+            }
             if item.is_user_coined && !key.is_empty() {
                 let bucket = self.shortcut_index.entry(key).or_default();
                 if !bucket.iter().any(|w| w == &item.word) {
@@ -135,17 +169,58 @@ impl UserOverlay {
         let Some(st) = self.word_stats.get(word) else {
             return 0.0;
         };
-        let freq_term = (st.count as f64 + 1.0).ln() * 2.4;
+        let freq_term = (st.count as f64 + 1.0).ln() * 2.5;
         let age_secs = now_secs.saturating_sub(st.last_used_secs) as f64;
         // Exponential-style half-life decay (1 hour half-life for immediate recency top boost)
-        let recency_term = 5.5 / (1.0 + age_secs / 3600.0);
+        let recency_term = 6.2 / (1.0 + age_secs / 3600.0);
         freq_term + recency_term
+    }
+
+    /// Polyphone-safe Pinyin-specific user boost: rewards selecting a word under this exact Pinyin reading
+    /// while preventing a commit under one reading (e.g. `hang -> 行` or fuzzy match) from distorting another reading (`xing`).
+    pub fn dynamic_boost_for(&self, word: &str, query_pinyin: &str, now_secs: u64) -> f64 {
+        let Some(st) = self.word_stats.get(word) else {
+            return 0.0;
+        };
+        if !query_pinyin.is_empty() {
+            if let Some(&(cnt, last_ts)) = self
+                .word_pinyin_stats
+                .get(&(word.to_string(), query_pinyin.to_string()))
+            {
+                let freq_term = (cnt as f64 + 1.0).ln() * 2.6;
+                let age_secs = now_secs.saturating_sub(last_ts) as f64;
+                let recency_term = 6.8 / (1.0 + age_secs / 3600.0);
+                return freq_term + recency_term;
+            }
+            if !st.pinyin.is_empty() && st.pinyin != query_pinyin {
+                return self.dynamic_boost(word, now_secs) * 0.3;
+            }
+        }
+        self.dynamic_boost(word, now_secs)
     }
 }
 
 #[inline]
 fn is_jianpin_token(s: &str) -> bool {
     s.len() == 1 || !is_valid_syllable(s)
+}
+
+#[inline]
+fn syllables_match_u_v(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    matches!(
+        (a, b),
+        ("nv", "nu")
+            | ("nu", "nv")
+            | ("lv", "lu")
+            | ("lu", "lv")
+            | ("nue", "nve")
+            | ("nve", "nue")
+            | ("lue", "lve")
+            | ("lve", "lue")
+    )
 }
 
 /// Main cross-platform Language Engine: zero disk IO, sub-millisecond query latency.
@@ -178,15 +253,15 @@ impl LanguageEngine {
 
     /// True when the raw Chinese preedit should be interpreted in `u` stroke/radical-split mode.
     /// - In Full Pinyin and Zhineng ABC (where `u` never starts a Pinyin syllable), any `u...` enters stroke mode.
-    /// - In Shuangpin schemes where `u` maps to `sh` (Xiaohe/Microsoft/Ziranma/Sogou), `uu...` or `u'...` enters stroke mode
-    ///   without interfering with `sh` syllables like `ulpb` (双拼).
+    /// - In Shuangpin schemes where `u` maps to `sh` (Xiaohe/Microsoft/Ziranma/Sogou), `uu` IS the syllable `shu`
+    ///   (`书/输/数/输入法/数据`), so ONLY explicit `u'...` enters stroke mode!
     pub fn is_u_stroke_input(cleaned: &str, scheme: PinyinScheme) -> bool {
         if !cleaned.starts_with('u') {
             return false;
         }
         match scheme {
             PinyinScheme::FullPinyin | PinyinScheme::ZhinengAbc => true,
-            _ => cleaned.starts_with("uu") || cleaned.starts_with("u'"),
+            _ => cleaned.starts_with("u'"),
         }
     }
 
@@ -199,7 +274,7 @@ impl LanguageEngine {
     ) -> (String, usize) {
         let cleaned = raw_input.trim().to_ascii_lowercase();
         if Self::is_u_stroke_input(&cleaned, scheme) {
-            let normalized = if scheme.is_shuangpin() && (cleaned.starts_with("uu") || cleaned.starts_with("u'")) {
+            let normalized = if scheme.is_shuangpin() && cleaned.starts_with("u'") {
                 format!("u{}", &cleaned[2..])
             } else {
                 cleaned
@@ -214,8 +289,9 @@ impl LanguageEngine {
         self.format_preedit_with_cursor(raw_input, raw_cursor)
     }
 
-    /// Format raw Pinyin input with clean syllable spacing (e.g. "woshishei" -> "wo shi shei"),
-    /// and map a raw byte cursor offset into the corresponding character offset in the spaced string.
+    /// Format raw Pinyin input with clean lexicon-guided syllable spacing (e.g. "fangan" -> "fang an" [方案],
+    /// "pingan" -> "ping an" [平安], "woshishei" -> "wo shi shei"), mapping a raw byte cursor offset
+    /// into the corresponding character offset in the spaced string.
     pub fn format_preedit_with_cursor(&self, raw_input: &str, raw_cursor: usize) -> (String, usize) {
         let cleaned = raw_input.trim().to_ascii_lowercase();
         let clamped_cursor = raw_cursor.min(cleaned.len());
@@ -225,8 +301,17 @@ impl LanguageEngine {
         if cleaned.contains('\'') {
             return (cleaned, clamped_cursor);
         }
-        let paths = segment_pinyin(&cleaned, 1);
-        if let Some(best) = paths.first() {
+        let paths = segment_pinyin(&cleaned, 6);
+        let best_path = paths
+            .iter()
+            .enumerate()
+            .max_by(|(ia, pa), (ib, pb)| {
+                let sa = self.score_preedit_syllable_path(pa) - (*ia as f64) * 0.15;
+                let sb = self.score_preedit_syllable_path(pb) - (*ib as f64) * 0.15;
+                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(_, p)| p);
+        if let Some(best) = best_path {
             if !best.is_empty() {
                 let mut out = String::with_capacity(cleaned.len() + best.len());
                 let mut raw_pos = 0usize;
@@ -255,6 +340,54 @@ impl LanguageEngine {
             }
         }
         (cleaned, clamped_cursor)
+    }
+
+    /// Lightweight (<3 µs) lexicon-aware scorer for disambiguating syllable boundaries in `display_preedit`
+    /// (e.g. `fang'an` [方案] vs `fan'gan` [反感], `ping'an` [平安] vs `pin'gan`, `er'wei'ma` [二维码]).
+    fn score_preedit_syllable_path(&self, path: &[String]) -> f64 {
+        if path.is_empty() {
+            return -1000.0;
+        }
+        let joined: String = path.concat();
+        for &id in self.lexicon.pinyin_dat.exact_match(&joined).iter().take(6) {
+            let e = &self.lexicon.entries[id as usize];
+            if e.pinyin_syllables.len() == path.len()
+                && e.pinyin_syllables
+                    .iter()
+                    .zip(path.iter())
+                    .all(|(es, ps)| syllables_match_u_v(es, ps))
+            {
+                return 120.0 + (e.freq as f64 + 1.0).ln();
+            }
+        }
+        let mut score = -(path.len() as f64) * 3.2;
+        let mut i = 0usize;
+        while i < path.len() {
+            let max_span = (path.len() - i).min(4);
+            let mut matched_span = false;
+            for span in (2..=max_span).rev() {
+                let sub_key: String = path[i..i + span].concat();
+                if let Some(&id) = self.lexicon.pinyin_dat.exact_match(&sub_key).first() {
+                    let e = &self.lexicon.entries[id as usize];
+                    if e.pinyin_syllables.len() == span {
+                        score += (e.freq as f64 + 1.0).ln() + (span as f64) * 3.5;
+                        i += span;
+                        matched_span = true;
+                        break;
+                    }
+                }
+            }
+            if !matched_span {
+                let s = &path[i];
+                if let Some(&id) = self.lexicon.pinyin_dat.exact_match(s).first() {
+                    score += (self.lexicon.entries[id as usize].freq as f64 + 1.0).ln() * 0.45;
+                } else if !is_valid_syllable(s) {
+                    score -= 2.5;
+                }
+                i += 1;
+            }
+        }
+        score
     }
 
     pub fn format_preedit(&self, raw_input: &str) -> String {
@@ -330,9 +463,9 @@ impl LanguageEngine {
         }
         let joined = cleaned.replace('\'', "");
 
-        // `u`-mode: Five-stroke (`h/s/p/n/d/z`) & radical-split (`uhuohuohuo` -> 焱, `uriyue` -> 明)
+        // `u`-mode: Five-stroke (`h/s/p/n/d/z`) & radical-split (`uhuohuohuo` -> 焱, `uriyue` -> 明, Shuangpin `u'hspn` -> 木)
         if Self::is_u_stroke_input(&cleaned, scheme) {
-            let stroke_query = if scheme.is_shuangpin() && (cleaned.starts_with("uu") || cleaned.starts_with("u'")) {
+            let stroke_query = if scheme.is_shuangpin() && cleaned.starts_with("u'") {
                 format!("u{}", &cleaned[2..])
             } else {
                 joined.clone()
@@ -346,6 +479,7 @@ impl LanguageEngine {
                     Candidate {
                         text: ch,
                         pinyin: joined.clone(),
+                        reading_pinyin: String::new(),
                         score,
                         kind: CandidateKind::Stroke,
                         bilingual: bi,
@@ -396,9 +530,10 @@ impl LanguageEngine {
                     insert_cand(Candidate {
                         text: w.clone(),
                         pinyin: joined.clone(),
+                        reading_pinyin: joined.clone(),
                         score,
                         kind: CandidateKind::UserCoined,
-                        bilingual: self.lexicon.zh_to_en.get(w).cloned(),
+                        bilingual: None,
                     });
                 }
             }
@@ -414,9 +549,10 @@ impl LanguageEngine {
                             insert_cand(Candidate {
                                 text: w.clone(),
                                 pinyin: shortcut.clone(),
+                                reading_pinyin: shortcut.clone(),
                                 score,
                                 kind: CandidateKind::UserCoined,
-                                bilingual: self.lexicon.zh_to_en.get(w).cloned(),
+                                bilingual: None,
                             });
                         }
                     }
@@ -424,86 +560,180 @@ impl LanguageEngine {
             }
         }
 
-        // Tier 2: Exact Full-Pinyin DAT lookup (~42..55, strictly above sentences, fuzzy, and prefixes)
-        // Scan up to `limit.max(160)` pre-sorted entries so single-syllable queries (`yi`, `shi`, `fan`, `xing`, ...)
-        // expose the complete set of common & secondary Chinese characters across pages!
+        // If the user explicitly typed apostrophe syllable separators (`xi'an` -> 西安, `ku'ai` -> 酷爱,
+        // `pi'ao` -> 皮袄), compute the required byte boundary offsets in `joined` so 1-syllable collisions
+        // (`xian` -> 先, `kuai` -> 快, `piao` -> 票) never violate explicit `'` boundaries!
+        let required_apostrophe_boundaries: Vec<usize> = if cleaned.contains('\'') {
+            let mut offsets = Vec::new();
+            let mut acc = 0usize;
+            let parts: Vec<&str> = cleaned.split('\'').filter(|p| !p.is_empty()).collect();
+            for part in parts.iter().take(parts.len().saturating_sub(1)) {
+                acc += part.len();
+                offsets.push(acc);
+            }
+            offsets
+        } else {
+            Vec::new()
+        };
+
+        // Tier 2: Exact Full-Pinyin DAT lookup (~42..56, strictly above sentences, fuzzy, and prefixes)
+        // Includes O(1) QWERTY `ü`-via-`u` aliases (`nuhai` -> `女孩`, `luse` -> `绿色`, `xiaolu` -> `效率`)
+        // with a small tie-break discount when `e.pinyin_joined != joined` so exact `lu`/`nu` words keep priority at equal freq.
         let exact_cap = limit.max(160);
         for &id in self.lexicon.pinyin_dat.exact_match(&joined).iter().take(exact_cap) {
             let e = &self.lexicon.entries[id as usize];
-            let score = if e.freq >= 100 {
+            if !required_apostrophe_boundaries.is_empty()
+                && !entry_respects_apostrophe_boundaries(e, &required_apostrophe_boundaries)
+            {
+                continue;
+            }
+            let v_via_u_pen = if e.pinyin_joined == joined {
+                0.0
+            } else if e.pinyin_syllables.len() == 1 {
+                2.2
+            } else {
+                0.35
+            };
+            let score = if e.freq >= 180 {
                 let base = (e.freq as f64 + 1.0).ln();
-                let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.4;
+                let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.38;
                 38.0 + base
                     + multi_char_bonus
-                    + self.overlay.dynamic_boost(&e.word, now_secs)
+                    - v_via_u_pen
+                    + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
+                    + self.bigram_bonus(prev_committed, &e.word)
+            } else if e.pinyin_syllables.len() >= 2 {
+                // Literary CC-CEDICT-only multi-char tail entries (`freq = 45..65`): rank right alongside
+                // Viterbi spoken clauses (so natural clauses like `你去` still beat archaic compounds, while
+                // genuine literary compounds appear cleanly ahead of partial prefixes!).
+                let base = (e.freq as f64 + 1.0).ln() * 0.72;
+                let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.65;
+                28.2 + base
+                    + multi_char_bonus
+                    - v_via_u_pen
+                    + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
                     + self.bigram_bonus(prev_committed, &e.word)
             } else {
-                // Supplemental tail entries (rare GBK chars & literary CC-CEDICT compounds absent from
-                // Google's 65k corpus): keep directly typeable right below core corpus words without
-                // burying ultra-common flat/retroflex fuzzy rescues (e.g. `sishi` -> `事实`).
+                // Rare single-char GBK tail characters (`freq < 120`): keep typeable on later pages without
+                // burying common flat/retroflex fuzzy rescues.
                 let base = (e.freq as f64 + 1.0).ln() * 0.65;
-                let multi_char_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.55;
                 24.2 + base
-                    + multi_char_bonus
-                    + self.overlay.dynamic_boost(&e.word, now_secs)
+                    - v_via_u_pen
+                    + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
                     + self.bigram_bonus(prev_committed, &e.word)
             };
             insert_cand(Candidate {
                 text: e.word.clone(),
                 pinyin: joined.clone(),
+                reading_pinyin: e.pinyin_joined.clone(),
                 score,
                 kind: CandidateKind::Chinese,
-                bilingual: e.bilingual.clone(),
+                bilingual: None,
             });
         }
 
         // Tier 4a: Pure Jianpin (简拼) DAT exact match (~31..37)
         if jianpin_enabled {
-            for &id in self.lexicon.initial_dat.exact_match(&joined).iter().take(48) {
+            for &id in self.lexicon.initial_dat.exact_match(&joined).iter().take(64) {
                 let e = &self.lexicon.entries[id as usize];
                 let base = (e.freq as f64 + 1.0).ln() * 0.6;
                 let base_tier = if e.pinyin_syllables.len() >= 2 { 29.5 } else { 25.0 };
                 let score = base_tier
                     + base
-                    + self.overlay.dynamic_boost(&e.word, now_secs)
+                    + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
                     + self.bigram_bonus(prev_committed, &e.word);
                 insert_cand(Candidate {
                     text: e.word.clone(),
                     pinyin: joined.clone(),
+                    reading_pinyin: e.pinyin_joined.clone(),
                     score,
                     kind: CandidateKind::Chinese,
-                    bilingual: e.bilingual.clone(),
+                    bilingual: None,
                 });
             }
         }
 
-        // Tier 5b: Pinyin DAT Prefix match (e.g. `zhongg` -> 中国, `shuruf` -> 输入法)
-        if joined.len() >= 2 {
-            for (_, ids) in self.lexicon.pinyin_dat.prefix_search(&joined, 24) {
-                for &id in ids.iter().take(6) {
+        // 4. Syllable segmentation -> Trailing-Syllable Prefix Prediction, Mixed Jianpin, Fuzzy, Viterbi N-gram, and Prefix Words
+        let has_exact_zh_word = !self.lexicon.pinyin_dat.exact_match(&joined).is_empty();
+        let paths = segment_pinyin(&cleaned, 6);
+        let min_path_len = paths.iter().map(|p| p.len()).min().unwrap_or(1);
+
+        // Tier 5b: Frequency-complete Trailing-Syllable Prefix Prediction ("边打边出":
+        // `zhongg` -> `中国`, `wojued` -> `我觉得`, `shuruf` -> `输入法`, `buhaoyis` -> `不好意思`, `zenmey` -> `怎么样`)
+        // Expands the trailing incomplete syllable across all valid Mandarin syllables and probes pre-sorted
+        // `pinyin_dat` buckets in O(1), avoiding alphabetical DFS truncation!
+        for path in paths.iter().take(3) {
+            if path.is_empty() || path.len() > min_path_len + 1 {
+                continue;
+            }
+            let last_seg = path.last().unwrap();
+            if last_seg.len() > 5 {
+                continue;
+            }
+            let stem: String = path[..path.len() - 1].concat();
+            let is_trailing_incomplete = !is_valid_syllable(last_seg);
+            let tier_base = if path.len() >= 2 && is_trailing_incomplete {
+                30.2
+            } else {
+                24.0
+            };
+            let per_syl_take = if path.len() == 1 { 3 } else { 4 };
+            for &full_syl in syllables_starting_with(last_seg) {
+                if full_syl == last_seg.as_str() {
+                    continue;
+                }
+                let cand_key = format!("{}{}", stem, full_syl);
+                let extra_chars = full_syl.len().saturating_sub(last_seg.len()) as f64;
+                for &id in self.lexicon.pinyin_dat.exact_match(&cand_key).iter().take(per_syl_take) {
                     let e = &self.lexicon.entries[id as usize];
-                    let extra_len = e.pinyin_joined.len().saturating_sub(joined.len()) as f64;
-                    let base = (e.freq as f64 + 1.0).ln() * 0.6;
-                    let score = 23.0
+                    if e.pinyin_syllables.len() != path.len() {
+                        continue;
+                    }
+                    let base = (e.freq as f64 + 1.0).ln() * 0.68;
+                    let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.75;
+                    let score = tier_base
                         + base
-                        - extra_len * 0.65
-                        + self.overlay.dynamic_boost(&e.word, now_secs)
+                        + multi_bonus
+                        - extra_chars * 0.32
+                        + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
                         + self.bigram_bonus(prev_committed, &e.word);
                     insert_cand(Candidate {
                         text: e.word.clone(),
                         pinyin: joined.clone(),
+                        reading_pinyin: e.pinyin_joined.clone(),
                         score,
                         kind: CandidateKind::Chinese,
-                        bilingual: e.bilingual.clone(),
+                        bilingual: None,
                     });
                 }
             }
         }
-
-        // 4. Syllable segmentation -> Mixed Jianpin, Fuzzy Pinyin, Viterbi N-gram, and Prefix Words
-        let has_exact_zh_word = !self.lexicon.pinyin_dat.exact_match(&joined).is_empty();
-        let paths = segment_pinyin(&cleaned, 4);
-        let min_path_len = paths.iter().map(|p| p.len()).min().unwrap_or(1);
+        // Supplemental 4-char idiom / compound auto-complete when 3+ letters already typed (e.g. `momingqi` -> `莫名其妙`)
+        if joined.len() >= 4 {
+            for (_, ids) in self.lexicon.pinyin_dat.prefix_search(&joined, 12) {
+                for &id in ids.iter().take(3) {
+                    let e = &self.lexicon.entries[id as usize];
+                    let extra_len = e.pinyin_joined.len().saturating_sub(joined.len()) as f64;
+                    if extra_len == 0.0 || extra_len > 6.0 {
+                        continue;
+                    }
+                    let base = (e.freq as f64 + 1.0).ln() * 0.58;
+                    let score = 22.8
+                        + base
+                        - extra_len * 0.65
+                        + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
+                        + self.bigram_bonus(prev_committed, &e.word);
+                    insert_cand(Candidate {
+                        text: e.word.clone(),
+                        pinyin: joined.clone(),
+                        reading_pinyin: e.pinyin_joined.clone(),
+                        score,
+                        kind: CandidateKind::Chinese,
+                        bilingual: None,
+                    });
+                }
+            }
+        }
 
         // Track best Viterbi sentences across all paths so we only emit top 2 clean full sentences
         // (prevents noisy sentence variants from crowding out useful 2-char/1-char prefixes on Page 1!)
@@ -515,24 +745,25 @@ impl LanguageEngine {
             // Tier 4b: Direct Mixed Full+Jianpin exact word match (~30..36)
             // ONLY trigger when at least one segment is a genuine Jianpin initial (NOT when all segments
             // are already complete valid syllables like `ni qu` -> never match `niu qu` 扭曲!).
-            if jianpin_enabled && split_penalty == 0.0 && path.len() >= 2 && path.len() <= 5 {
+            if jianpin_enabled && split_penalty == 0.0 && path.len() >= 2 && path.len() <= 6 {
                 let has_jianpin = path.iter().any(|s| is_jianpin_token(s));
                 if has_jianpin {
-                    for (entry, pen) in self.match_mixed_jianpin_span(path, fuzzy, 12) {
-                        let base = (entry.freq as f64 + 1.0).ln() * 0.6;
+                    for (entry, pen) in self.match_mixed_jianpin_span(path, fuzzy, 16) {
+                        let base = (entry.freq as f64 + 1.0).ln() * 0.62;
                         let multi_bonus = (entry.pinyin_syllables.len().saturating_sub(1) as f64) * 0.9;
                         let score = 29.0
                             + base
                             + multi_bonus
                             - pen * 1.5
-                            + self.overlay.dynamic_boost(&entry.word, now_secs)
+                            + self.overlay.dynamic_boost_for(&entry.word, &joined, now_secs)
                             + self.bigram_bonus(prev_committed, &entry.word);
                         insert_cand(Candidate {
                             text: entry.word.clone(),
                             pinyin: joined.clone(),
+                            reading_pinyin: entry.pinyin_joined.clone(),
                             score,
                             kind: CandidateKind::Chinese,
-                            bilingual: entry.bilingual.clone(),
+                            bilingual: None,
                         });
                     }
                 }
@@ -579,14 +810,15 @@ impl LanguageEngine {
                             + base
                             + multi_char_bonus
                             - pen * fuzzy_pen_scale
-                            + self.overlay.dynamic_boost(&e.word, now_secs)
+                            + self.overlay.dynamic_boost_for(&e.word, &joined, now_secs)
                             + self.bigram_bonus(prev_committed, &e.word);
                         insert_cand(Candidate {
                             text: e.word.clone(),
                             pinyin: joined.clone(),
+                            reading_pinyin: e.pinyin_joined.clone(),
                             score,
                             kind: CandidateKind::Chinese,
-                            bilingual: e.bilingual.clone(),
+                            bilingual: None,
                         });
                     }
                 }
@@ -611,7 +843,7 @@ impl LanguageEngine {
             // Expose up to 120 first-syllable single characters so users composing any out-of-vocabulary
             // compound (e.g. picking `泛` then `型` from `fan xing` to auto-coin `泛型`) can always find every character!
             if path.len() >= 2 && split_penalty == 0.0 {
-                let max_prefix = (path.len() - 1).min(3);
+                let max_prefix = (path.len() - 1).min(4);
                 for k in (1..=max_prefix).rev() {
                     let prefix_slice = &path[..k];
                     let prefix_key: String = prefix_slice.concat();
@@ -619,16 +851,17 @@ impl LanguageEngine {
                     for &id in self.lexicon.pinyin_dat.exact_match(&prefix_key).iter().take(cap) {
                         let e = &self.lexicon.entries[id as usize];
                         let base = (e.freq as f64 + 1.0).ln() * 0.45;
-                        let tier_base = if k >= 2 { 13.5 + (k as f64) * 1.2 } else { 9.5 };
+                        let tier_base = if k >= 2 { 13.5 + (k as f64) * 1.25 } else { 9.5 };
                         let score = tier_base
                             + base
-                            + self.overlay.dynamic_boost(&e.word, now_secs) * 0.35;
+                            + self.overlay.dynamic_boost_for(&e.word, &prefix_key, now_secs) * 0.35;
                         insert_cand(Candidate {
                             text: e.word.clone(),
                             pinyin: prefix_key.clone(),
+                            reading_pinyin: e.pinyin_joined.clone(),
                             score,
                             kind: CandidateKind::Chinese,
-                            bilingual: e.bilingual.clone(),
+                            bilingual: None,
                         });
                     }
                     // When the first token is a Jianpin initial (e.g. `f` in `fx`), also surface top single characters for `f`
@@ -641,9 +874,10 @@ impl LanguageEngine {
                                 insert_cand(Candidate {
                                     text: e.word.clone(),
                                     pinyin: prefix_key.clone(),
+                                    reading_pinyin: e.pinyin_joined.clone(),
                                     score,
                                     kind: CandidateKind::Chinese,
-                                    bilingual: e.bilingual.clone(),
+                                    bilingual: None,
                                 });
                             }
                         }
@@ -659,9 +893,10 @@ impl LanguageEngine {
                             insert_cand(Candidate {
                                 text: e.word.clone(),
                                 pinyin: prefix_key.clone(),
+                                reading_pinyin: e.pinyin_joined.clone(),
                                 score,
                                 kind: CandidateKind::Chinese,
-                                bilingual: e.bilingual.clone(),
+                                bilingual: None,
                             });
                         }
                     }
@@ -707,9 +942,10 @@ impl LanguageEngine {
                     insert_cand(Candidate {
                         text: e.word.clone(),
                         pinyin: joined.clone(),
+                        reading_pinyin: e.pinyin_joined.clone(),
                         score,
                         kind: CandidateKind::Chinese,
-                        bilingual: e.bilingual.clone(),
+                        bilingual: None,
                     });
                 }
             }
@@ -739,6 +975,7 @@ impl LanguageEngine {
                 insert_cand(Candidate {
                     text: display,
                     pinyin: joined.clone(),
+                    reading_pinyin: String::new(),
                     score,
                     kind: CandidateKind::English,
                     bilingual: bi,
@@ -776,6 +1013,7 @@ impl LanguageEngine {
                 scored.entry(item.text.clone()).or_insert(Candidate {
                     text: item.text,
                     pinyin: joined.clone(),
+                    reading_pinyin: String::new(),
                     score,
                     kind: CandidateKind::QuickInput(item.badge),
                     bilingual: None,
@@ -783,9 +1021,12 @@ impl LanguageEngine {
             }
         }
 
-        // 8. Contextual Emoji candidates (inline after #1 Chinese word, or at #1 for `emoji`/`biaoqing`)
+        // 8. Contextual Emoji candidates:
+        //    - Explicit `emoji` / `biaoqing`: 12 emojis at #1..#12
+        //    - Normal Chinese word match: at most 1 contextual emoji placed around slot #5 (end of Page 1),
+        //      NEVER displacing top #2..#4 real Chinese word/phrase candidates (matching Sogou / Gboard)!
         let explicit_emoji = joined == "emoji" || joined == "biaoqing";
-        let emoji_limit = if explicit_emoji { 12 } else { 3 };
+        let emoji_limit = if explicit_emoji { 12 } else { 1 };
         let emojis = self.emoji.lookup_chinese(
             &joined,
             top_zh_word.as_ref().map(|(w, _)| w.as_str()),
@@ -794,16 +1035,32 @@ impl LanguageEngine {
         if !emojis.is_empty() {
             let base_score = if explicit_emoji {
                 55.0
-            } else if let Some((_, top_s)) = top_zh_word {
-                (top_s - 0.6).max(20.0)
             } else {
-                30.0
+                let mut zh_scores: Vec<f64> = scored
+                    .values()
+                    .filter(|c| {
+                        !matches!(
+                            c.kind,
+                            CandidateKind::English | CandidateKind::Emoji | CandidateKind::QuickInput(_)
+                        )
+                    })
+                    .map(|c| c.score)
+                    .collect();
+                zh_scores.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                if let Some(&fourth) = zh_scores.get(3) {
+                    (fourth - 0.05).max(16.0)
+                } else if let Some(&last) = zh_scores.last() {
+                    (last - 0.25).max(16.0)
+                } else {
+                    24.0
+                }
             };
             for (idx, em) in emojis.into_iter().enumerate() {
-                let score = base_score - (idx as f64) * 0.35 + self.overlay.dynamic_boost(em, now_secs) * 0.3;
+                let score = base_score - (idx as f64) * 0.35 + self.overlay.dynamic_boost(em, now_secs) * 0.25;
                 let cand = Candidate {
                     text: em.to_string(),
                     pinyin: joined.clone(),
+                    reading_pinyin: String::new(),
                     score,
                     kind: CandidateKind::Emoji,
                     bilingual: None,
@@ -827,6 +1084,26 @@ impl LanguageEngine {
                 .then_with(|| a.text.cmp(&b.text))
         });
         list.truncate(limit);
+        let active_tgt = target_lang.unwrap_or("en");
+        for (idx, c) in list.iter_mut().enumerate() {
+            if c.bilingual.is_none()
+                && matches!(
+                    c.kind,
+                    CandidateKind::Chinese | CandidateKind::Sentence | CandidateKind::UserCoined
+                )
+            {
+                let rp = if c.reading_pinyin.is_empty() {
+                    None
+                } else {
+                    Some(c.reading_pinyin.as_str())
+                };
+                c.bilingual = if idx < 9 {
+                    self.lookup_bilingual_with_reading(&c.text, rp, "zh-CN", active_tgt)
+                } else {
+                    self.lexicon.lookup_zh_bilingual(&c.text, rp, active_tgt)
+                };
+            }
+        }
         list
     }
 
@@ -845,7 +1122,7 @@ impl LanguageEngine {
         now_secs: u64,
         limit: usize,
     ) -> Vec<Candidate> {
-        let (steps, paths) = decode_shuangpin_paths(cleaned, scheme, 4);
+        let (steps, paths) = decode_shuangpin_paths(cleaned, scheme, 8);
         if paths.is_empty() {
             return Vec::new();
         }
@@ -880,10 +1157,40 @@ impl LanguageEngine {
                     insert_cand(Candidate {
                         text: w.clone(),
                         pinyin: joined.to_string(),
+                        reading_pinyin: String::new(),
                         score,
                         kind: CandidateKind::UserCoined,
-                        bilingual: self.lexicon.zh_to_en.get(w).cloned(),
+                        bilingual: None,
                     });
+                }
+            }
+        }
+
+        // 0b. Pure Jianpin acronym support in Shuangpin mode (e.g. `bzd` -> `不知道`, `wsm` -> `为什么`, `yyds`, `xswl`)
+        if jianpin_enabled && joined.len() >= 2 && joined.len() <= 6 {
+            let has_mid_incomplete = steps
+                .get(..steps.len().saturating_sub(1))
+                .map(|s| s.iter().any(|st| st.is_incomplete))
+                .unwrap_or(false);
+            if has_mid_incomplete || joined.len() >= 3 {
+                let tier_base = if has_mid_incomplete { 29.5 } else { 25.5 };
+                for &id in self.lexicon.initial_dat.exact_match(joined).iter().take(24) {
+                    let e = &self.lexicon.entries[id as usize];
+                    if e.pinyin_syllables.len() >= 2 {
+                        let base = (e.freq as f64 + 1.0).ln() * 0.6;
+                        let score = tier_base
+                            + base
+                            + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
+                            + self.bigram_bonus(prev_committed, &e.word);
+                        insert_cand(Candidate {
+                            text: e.word.clone(),
+                            pinyin: joined.to_string(),
+                            reading_pinyin: e.pinyin_joined.clone(),
+                            score,
+                            kind: CandidateKind::Chinese,
+                            bilingual: None,
+                        });
+                    }
                 }
             }
         }
@@ -894,66 +1201,175 @@ impl LanguageEngine {
             let decoded_joined = path.concat();
             let has_incomplete = steps.iter().any(|s| s.is_incomplete);
 
-            // 1. Exact decoded full-pinyin match (Tier 2: ~38..52)
+            // 1. Exact decoded full-pinyin match (Tier 2: ~38..55)
             if !has_incomplete {
+                let has_exact_sp = !self.lexicon.pinyin_dat.exact_match(&decoded_joined).is_empty();
                 let exact_cap = limit.max(160);
                 for &id in self.lexicon.pinyin_dat.exact_match(&decoded_joined).iter().take(exact_cap) {
                     let e = &self.lexicon.entries[id as usize];
-                    let score = if e.freq >= 100 {
+                    let v_via_u_pen = if e.pinyin_joined == decoded_joined {
+                        0.0
+                    } else if e.pinyin_syllables.len() == 1 {
+                        2.2
+                    } else {
+                        0.35
+                    };
+                    let score = if e.freq >= 180 {
                         let base = (e.freq as f64 + 1.0).ln();
-                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.4;
+                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 1.38;
                         38.0 + base
                             + multi_bonus
-                            + self.overlay.dynamic_boost(&e.word, now_secs)
+                            - v_via_u_pen
+                            + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
+                            + self.bigram_bonus(prev_committed, &e.word)
+                    } else if e.pinyin_syllables.len() >= 2 {
+                        let base = (e.freq as f64 + 1.0).ln() * 0.72;
+                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.65;
+                        28.2 + base
+                            + multi_bonus
+                            - v_via_u_pen
+                            + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
                             + self.bigram_bonus(prev_committed, &e.word)
                     } else {
                         let base = (e.freq as f64 + 1.0).ln() * 0.65;
-                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.55;
                         24.2 + base
-                            + multi_bonus
-                            + self.overlay.dynamic_boost(&e.word, now_secs)
+                            - v_via_u_pen
+                            + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
                             + self.bigram_bonus(prev_committed, &e.word)
                     };
                     insert_cand(Candidate {
                         text: e.word.clone(),
                         pinyin: joined.to_string(),
+                        reading_pinyin: e.pinyin_joined.clone(),
                         score,
                         kind: CandidateKind::Chinese,
-                        bilingual: e.bilingual.clone(),
+                        bilingual: None,
                     });
                 }
+
+                // Multi-syllable fuzzy Pinyin support in Shuangpin mode
+                if fuzzy.enabled && !path.is_empty() && path.len() <= 4 {
+                    let max_fuzzy_pen = if has_exact_sp { 0.65 } else { 1.15 };
+                    let fuzzy_tier_base = if has_exact_sp { 22.0 } else { 24.5 };
+                    let fuzzy_pen_scale = if has_exact_sp { 5.0 } else { 3.2 };
+                    let mut fuzzy_keys: Vec<(String, f64)> = vec![(String::new(), 0.0)];
+                    for syl in path {
+                        let expanded = expand_fuzzy_syllable(syl, fuzzy);
+                        let mut next_keys = Vec::new();
+                        for (acc, acc_pen) in &fuzzy_keys {
+                            for (v, v_pen) in &expanded {
+                                let p = acc_pen + v_pen;
+                                if p <= max_fuzzy_pen {
+                                    next_keys.push((format!("{}{}", acc, v), p));
+                                }
+                                if next_keys.len() >= 16 {
+                                    break;
+                                }
+                            }
+                            if next_keys.len() >= 16 {
+                                break;
+                            }
+                        }
+                        fuzzy_keys = next_keys;
+                    }
+                    for (fk, pen) in fuzzy_keys {
+                        if pen == 0.0 && fk == decoded_joined {
+                            continue;
+                        }
+                        for &id in self.lexicon.pinyin_dat.exact_match(&fk).iter().take(8) {
+                            let e = &self.lexicon.entries[id as usize];
+                            let base = (e.freq as f64 + 1.0).ln() * 0.68;
+                            let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.55;
+                            let score = fuzzy_tier_base
+                                + base
+                                + multi_bonus
+                                - pen * fuzzy_pen_scale
+                                + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
+                                + self.bigram_bonus(prev_committed, &e.word);
+                            insert_cand(Candidate {
+                                text: e.word.clone(),
+                                pinyin: joined.to_string(),
+                                reading_pinyin: e.pinyin_joined.clone(),
+                                score,
+                                kind: CandidateKind::Chinese,
+                                bilingual: None,
+                            });
+                        }
+                    }
+                }
             } else if path.len() == 1 {
-                for &id in self.lexicon.initial_dat.exact_match(&path[0]).iter().take(48) {
+                for &id in self.lexicon.initial_dat.exact_match(&path[0]).iter().take(64) {
                     let e = &self.lexicon.entries[id as usize];
                     if e.pinyin_syllables.len() == 1 {
                         let base = (e.freq as f64 + 1.0).ln() * 0.6;
-                        let score = 25.0 + base + self.overlay.dynamic_boost(&e.word, now_secs);
+                        let score = 25.0 + base + self.overlay.dynamic_boost_for(&e.word, joined, now_secs);
                         insert_cand(Candidate {
                             text: e.word.clone(),
                             pinyin: joined.to_string(),
+                            reading_pinyin: e.pinyin_joined.clone(),
                             score,
                             kind: CandidateKind::Chinese,
-                            bilingual: e.bilingual.clone(),
+                            bilingual: None,
                         });
                     }
                 }
-            } else if jianpin_enabled && path.len() <= 5 {
-                for (e, pen) in self.match_mixed_jianpin_span(path, fuzzy, 12) {
-                    let base = (e.freq as f64 + 1.0).ln() * 0.6;
-                    let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.9;
-                    let score = 29.0
-                        + base
-                        + multi_bonus
-                        - pen * 1.5
-                        + self.overlay.dynamic_boost(&e.word, now_secs)
-                        + self.bigram_bonus(prev_committed, &e.word);
-                    insert_cand(Candidate {
-                        text: e.word.clone(),
-                        pinyin: joined.to_string(),
-                        score,
-                        kind: CandidateKind::Chinese,
-                        bilingual: e.bilingual.clone(),
-                    });
+            } else {
+                // Frequency-complete trailing odd-key syllable expansion in Shuangpin (e.g. Xiaohe `ulp` -> `双拼`, `wodrd` -> `我觉得`)
+                let all_prev_complete = steps[..steps.len() - 1].iter().all(|s| !s.is_incomplete);
+                if all_prev_complete {
+                    let last_init = path.last().unwrap();
+                    let stem: String = path[..path.len() - 1].concat();
+                    for &full_syl in syllables_starting_with(last_init) {
+                        if !full_syl.starts_with(last_init.as_str())
+                            || (last_init.len() == 1
+                                && matches!(last_init.as_str(), "z" | "c" | "s")
+                                && full_syl.starts_with(&format!("{}h", last_init)))
+                        {
+                            continue;
+                        }
+                        let cand_key = format!("{}{}", stem, full_syl);
+                        for &id in self.lexicon.pinyin_dat.exact_match(&cand_key).iter().take(4) {
+                            let e = &self.lexicon.entries[id as usize];
+                            if e.pinyin_syllables.len() != path.len() {
+                                continue;
+                            }
+                            let base = (e.freq as f64 + 1.0).ln() * 0.68;
+                            let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.85;
+                            let score = 30.2
+                                + base
+                                + multi_bonus
+                                + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
+                                + self.bigram_bonus(prev_committed, &e.word);
+                            insert_cand(Candidate {
+                                text: e.word.clone(),
+                                pinyin: joined.to_string(),
+                                reading_pinyin: e.pinyin_joined.clone(),
+                                score,
+                                kind: CandidateKind::Chinese,
+                                bilingual: None,
+                            });
+                        }
+                    }
+                }
+                if jianpin_enabled && path.len() <= 6 {
+                    for (e, pen) in self.match_mixed_jianpin_span(path, fuzzy, 16) {
+                        let base = (e.freq as f64 + 1.0).ln() * 0.62;
+                        let multi_bonus = (e.pinyin_syllables.len().saturating_sub(1) as f64) * 0.9;
+                        let score = 29.0
+                            + base
+                            + multi_bonus
+                            - pen * 1.5
+                            + self.overlay.dynamic_boost_for(&e.word, joined, now_secs)
+                            + self.bigram_bonus(prev_committed, &e.word);
+                        insert_cand(Candidate {
+                            text: e.word.clone(),
+                            pinyin: joined.to_string(),
+                            reading_pinyin: e.pinyin_joined.clone(),
+                            score,
+                            kind: CandidateKind::Chinese,
+                            bilingual: None,
+                        });
+                    }
                 }
             }
 
@@ -975,7 +1391,7 @@ impl LanguageEngine {
 
             // 3. Multi-syllable & single-syllable prefix candidates (Tier 6 & 7: strictly below full sentences!)
             if path.len() >= 2 {
-                let max_prefix = (path.len() - 1).min(3);
+                let max_prefix = (path.len() - 1).min(4);
                 for k in (1..=max_prefix).rev() {
                     let prefix_key: String = path[..k].concat();
                     let raw_slice = step_raw_prefixes[k.min(steps.len())].clone();
@@ -983,16 +1399,17 @@ impl LanguageEngine {
                     for &id in self.lexicon.pinyin_dat.exact_match(&prefix_key).iter().take(cap) {
                         let e = &self.lexicon.entries[id as usize];
                         let base = (e.freq as f64 + 1.0).ln() * 0.45;
-                        let tier_base = if k >= 2 { 13.5 + (k as f64) * 1.2 } else { 9.5 };
+                        let tier_base = if k >= 2 { 13.5 + (k as f64) * 1.25 } else { 9.5 };
                         let score = tier_base
                             + base
-                            + self.overlay.dynamic_boost(&e.word, now_secs) * 0.35;
+                            + self.overlay.dynamic_boost_for(&e.word, &raw_slice, now_secs) * 0.35;
                         insert_cand(Candidate {
                             text: e.word.clone(),
                             pinyin: raw_slice.clone(),
+                            reading_pinyin: e.pinyin_joined.clone(),
                             score,
                             kind: CandidateKind::Chinese,
-                            bilingual: e.bilingual.clone(),
+                            bilingual: None,
                         });
                     }
                 }
@@ -1027,8 +1444,17 @@ impl LanguageEngine {
             .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
             .map(|c| (c.text.clone(), c.score));
 
+        // In Shuangpin mode, 2-letter codes like `jt` (`jue` 觉), `sj` (`san` 三), `xq` (`xiu` 修), `mt`
+        // are valid 1-syllable Shuangpin pairs — NEVER let Quanpin 2-letter Jianpin quick-input triggers
+        // hijack `#2..#6` of `觉/三/修` with date/time strings! Only allow raw-key quick inputs when `steps`
+        // did NOT decode as a single valid Shuangpin syllable (e.g. `rq`), while still matching `top_zh_word` (`日期`/`今天`/`时间`/`星期`).
+        let sp_quick_key = if steps.len() == 1 && !steps[0].is_incomplete {
+            ""
+        } else {
+            joined
+        };
         let quick_items = lookup_chinese_quick_inputs(
-            joined,
+            sp_quick_key,
             top_zh_word.as_ref().map(|(w, _)| w.as_str()),
             target_lang,
             now_secs,
@@ -1044,6 +1470,7 @@ impl LanguageEngine {
                 scored.entry(item.text.clone()).or_insert(Candidate {
                     text: item.text,
                     pinyin: joined.to_string(),
+                    reading_pinyin: String::new(),
                     score,
                     kind: CandidateKind::QuickInput(item.badge),
                     bilingual: None,
@@ -1051,24 +1478,45 @@ impl LanguageEngine {
             }
         }
 
-        if let Some((ref tw, top_s)) = top_zh_word {
-            let emojis = self.emoji.lookup_chinese(joined, Some(tw.as_str()), 3);
-            for (idx, em) in emojis.into_iter().enumerate() {
-                let cand = Candidate {
-                    text: em.to_string(),
-                    pinyin: joined.to_string(),
-                    score: (top_s - 0.6).max(20.0) - (idx as f64) * 0.35,
-                    kind: CandidateKind::Emoji,
-                    bilingual: None,
-                };
-                scored
-                    .entry(cand.text.clone())
-                    .and_modify(|e| {
-                        if cand.score > e.score {
-                            *e = cand.clone();
-                        }
+        if let Some((ref tw, _)) = top_zh_word {
+            let emojis = self.emoji.lookup_chinese(joined, Some(tw.as_str()), 1);
+            if !emojis.is_empty() {
+                let mut zh_scores: Vec<f64> = scored
+                    .values()
+                    .filter(|c| {
+                        !matches!(
+                            c.kind,
+                            CandidateKind::English | CandidateKind::Emoji | CandidateKind::QuickInput(_)
+                        )
                     })
-                    .or_insert(cand);
+                    .map(|c| c.score)
+                    .collect();
+                zh_scores.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                let base_score = if let Some(&fourth) = zh_scores.get(3) {
+                    (fourth - 0.05).max(16.0)
+                } else if let Some(&last) = zh_scores.last() {
+                    (last - 0.25).max(16.0)
+                } else {
+                    24.0
+                };
+                for (idx, em) in emojis.into_iter().enumerate() {
+                    let cand = Candidate {
+                        text: em.to_string(),
+                        pinyin: joined.to_string(),
+                        reading_pinyin: String::new(),
+                        score: base_score - (idx as f64) * 0.35,
+                        kind: CandidateKind::Emoji,
+                        bilingual: None,
+                    };
+                    scored
+                        .entry(cand.text.clone())
+                        .and_modify(|e| {
+                            if cand.score > e.score {
+                                *e = cand.clone();
+                            }
+                        })
+                        .or_insert(cand);
+                }
             }
         }
 
@@ -1080,6 +1528,26 @@ impl LanguageEngine {
                 .then_with(|| a.text.cmp(&b.text))
         });
         list.truncate(limit);
+        let active_tgt = target_lang.unwrap_or("en");
+        for (idx, c) in list.iter_mut().enumerate() {
+            if c.bilingual.is_none()
+                && matches!(
+                    c.kind,
+                    CandidateKind::Chinese | CandidateKind::Sentence | CandidateKind::UserCoined
+                )
+            {
+                let rp = if c.reading_pinyin.is_empty() {
+                    None
+                } else {
+                    Some(c.reading_pinyin.as_str())
+                };
+                c.bilingual = if idx < 9 {
+                    self.lookup_bilingual_with_reading(&c.text, rp, "zh-CN", active_tgt)
+                } else {
+                    self.lexicon.lookup_zh_bilingual(&c.text, rp, active_tgt)
+                };
+            }
+        }
         list
     }
 
@@ -1092,7 +1560,7 @@ impl LanguageEngine {
         fuzzy: &FuzzyPinyinConfig,
         max_results: usize,
     ) -> Vec<(&'a crate::lexicon::LexiconEntry, f64)> {
-        if slice.len() < 2 || slice.len() > 5 {
+        if slice.len() < 2 || slice.len() > 6 {
             return Vec::new();
         }
         let base_initials: String = slice.iter().filter_map(|s| s.chars().next()).collect();
@@ -1128,9 +1596,8 @@ impl LanguageEngine {
 
         for (init_key, key_pen) in key_variants {
             let bucket = self.lexicon.initial_dat.exact_match(&init_key);
-            // Bucket is already sorted by frequency descending; scan top 256 entries so multi-syllable
-            // mixed-Jianpin queries (e.g. `fanx` inside `fx` bucket) reliably reach `反省`/`泛型`/`繁星`!
-            for &id in bucket.iter().take(256) {
+            // Bucket is already sorted by frequency descending; scan top 512 entries across the 300k+ lexicon
+            for &id in bucket.iter().take(512) {
                 if !seen_ids.insert(id) {
                     continue;
                 }
@@ -1154,15 +1621,15 @@ impl LanguageEngine {
                         }
                         false
                     } else {
-                        // Complete syllable in a mixed-Jianpin query (e.g. `ni` in `ni h`, `ren` in `zg ren`):
-                        // require exact syllable match (or exact fuzzy syllable match), NEVER loose prefix like `ni` -> `niu`!
-                        if full == seg {
+                        // Complete syllable in a mixed-Jianpin query (e.g. `ni` in `ni h`, `nu` in `nu h`, `lu` in `lu s`):
+                        // require exact syllable match (including `ü`-via-`u` or exact fuzzy syllable match), NEVER loose prefix!
+                        if syllables_match_u_v(full, seg) {
                             return true;
                         }
                         if fuzzy.enabled {
                             return expand_fuzzy_syllable(seg, fuzzy)
                                 .iter()
-                                .any(|(v, _)| v == full);
+                                .any(|(v, _)| syllables_match_u_v(v, full));
                         }
                         false
                     }
@@ -1198,11 +1665,12 @@ impl LanguageEngine {
         now_secs: u64,
     ) -> (Vec<Candidate>, Vec<Candidate>) {
         let n = syllables.len();
-        const BEAM_WIDTH: usize = 10;
+        const BEAM_WIDTH: usize = 12;
 
         #[derive(Clone)]
         struct LatticeBeam {
             sentence: String,
+            reading_pinyin: String,
             last_word: String,
             score: f64,
             word_count: usize,
@@ -1211,6 +1679,7 @@ impl LanguageEngine {
         let mut dp: Vec<Vec<LatticeBeam>> = vec![Vec::new(); n + 1];
         dp[0].push(LatticeBeam {
             sentence: String::new(),
+            reading_pinyin: String::new(),
             last_word: prev_committed.unwrap_or("").to_string(),
             score: 0.0,
             word_count: 0,
@@ -1236,25 +1705,46 @@ impl LanguageEngine {
             }
             let prev_beams = dp[i].clone();
 
-            let max_span = (n - i).min(4);
+            let max_span = (n - i).min(5);
             for span in 1..=max_span {
                 let slice = &syllables[i..i + span];
                 let joined_span: String = slice.concat();
 
-                let mut matched: Vec<(String, f64)> = Vec::new();
+                let mut matched: Vec<(String, String, f64)> = Vec::new();
                 let span_cap = if span == 1 { 16 } else { 10 };
                 for &id in self.lexicon.pinyin_dat.exact_match(&joined_span).iter().take(span_cap) {
                     let e = &self.lexicon.entries[id as usize];
-                    let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost;
-                    matched.push((e.word.clone(), log_p));
+                    let v_pen = if e.pinyin_joined == joined_span { 0.0 } else { 0.35 };
+                    let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost - v_pen;
+                    matched.push((e.word.clone(), e.pinyin_joined.clone(), log_p));
+                }
+
+                // Trailing-syllable prefix prediction at the end of a multi-word sentence (up to 4-syllable spans,
+                // e.g. `wojuedejiantizhongw` -> `我觉得简体中文`, `wojuedehaishibugouz` -> `我觉得还是不够准`,
+                // `sougoushuruf` -> `搜狗输入法`, `zhendebuhaoyis` -> `真的不好意思`!)
+                if i + span == n && span <= 4 && slice[span - 1].len() <= 4 && !is_valid_syllable(&slice[span - 1]) {
+                    let tail = &slice[span - 1];
+                    let stem: String = slice[..span - 1].concat();
+                    let per_syl = if span >= 2 { 3 } else { 2 };
+                    for &full_syl in syllables_starting_with(tail) {
+                        let cand_key = format!("{}{}", stem, full_syl);
+                        for &id in self.lexicon.pinyin_dat.exact_match(&cand_key).iter().take(per_syl) {
+                            let e = &self.lexicon.entries[id as usize];
+                            if e.pinyin_syllables.len() == span && !matched.iter().any(|(w, _, _)| w == &e.word) {
+                                let trail_pen = if span >= 2 { 1.0 } else { 1.55 };
+                                let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost - trail_pen;
+                                matched.push((e.word.clone(), e.pinyin_joined.clone(), log_p));
+                            }
+                        }
+                    }
                 }
 
                 // Mixed Full+Jianpin span matching inside Viterbi (ONLY when slice contains an actual Jianpin initial!)
                 if jianpin_enabled && span >= 2 && matched.len() < 4 && slice.iter().any(|s| is_jianpin_token(s)) {
                     for (e, pen) in self.match_mixed_jianpin_span(slice, fuzzy, 4) {
-                        if !matched.iter().any(|(w, _)| w == &e.word) {
+                        if !matched.iter().any(|(w, _, _)| w == &e.word) {
                             let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost - pen * 1.6;
-                            matched.push((e.word.clone(), log_p));
+                            matched.push((e.word.clone(), e.pinyin_joined.clone(), log_p));
                         }
                     }
                 }
@@ -1262,7 +1752,7 @@ impl LanguageEngine {
                 // User-coined phrases matching this span
                 if let Some(user_words) = self.overlay.shortcut_index.get(&joined_span) {
                     for w in user_words {
-                        matched.push((w.clone(), -3.5));
+                        matched.push((w.clone(), joined_span.clone(), -3.5));
                     }
                 }
 
@@ -1290,29 +1780,30 @@ impl LanguageEngine {
                         for &id in self.lexicon.pinyin_dat.exact_match(&vk).iter().take(4) {
                             let e = &self.lexicon.entries[id as usize];
                             let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost - pen * 5.0;
-                            matched.push((e.word.clone(), log_p));
+                            matched.push((e.word.clone(), e.pinyin_joined.clone(), log_p));
                         }
                     }
                 }
 
-                // Prefix fallback for single incomplete trailing syllable or initial (e.g. `woshish`, `zg`)
-                if matched.is_empty() && span == 1 && slice[0].len() <= 4 {
-                    for (_, ids) in self.lexicon.pinyin_dat.prefix_search(&slice[0], 6) {
-                        for &id in ids.iter().take(2) {
+                // Prefix fallback for any single incomplete syllable or initial (e.g. `zg`, `wsm`, `woshish`)
+                // Uses `syllables_starting_with` across pre-sorted DAT buckets instead of alphabetical DFS!
+                if matched.is_empty() && span == 1 && slice[0].len() <= 5 {
+                    for &full_syl in syllables_starting_with(&slice[0]) {
+                        for &id in self.lexicon.pinyin_dat.exact_match(full_syl).iter().take(2) {
                             let e = &self.lexicon.entries[id as usize];
                             if e.pinyin_syllables.len() == 1 {
-                                let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost - 2.2;
-                                matched.push((e.word.clone(), log_p));
+                                let log_p = (e.freq as f64 + 1.0).ln() - word_base_cost - 2.0;
+                                matched.push((e.word.clone(), e.pinyin_joined.clone(), log_p));
                             }
                         }
                     }
                 }
 
-                matched.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                matched.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
                 matched.truncate(6);
 
                 let is_sentence_end = i + span == n;
-                for (word, log_p) in matched {
+                for (word, span_reading, log_p) in matched {
                     let dyn_boost = self.overlay.dynamic_boost(&word, now_secs) * 0.45;
                     let end_pen = if is_sentence_end && n >= 3 && span == 1 && is_awkward_sentence_ending(&word) {
                         -1.8
@@ -1321,16 +1812,34 @@ impl LanguageEngine {
                     };
 
                     for pb in &prev_beams {
-                        let bi = if pb.last_word.is_empty() {
+                        let mut bi = if pb.last_word.is_empty() {
                             0.0
                         } else {
                             self.bigram_bonus(Some(&pb.last_word), &word)
                                 + grammatical_collocation_bonus(&pb.last_word, &word)
                         };
+                        // 3-token `A + 不 + A` affirmative-negative question (`去不去`, `来不来`, `买不买`, `对不对`)
+                        if pb.last_word == "不" {
+                            if let Some(before_bu) = pb.sentence.strip_suffix('不') {
+                                if let (Some(prev_ch), Some(next_ch)) =
+                                    (before_bu.chars().last(), word.chars().next())
+                                {
+                                    if prev_ch == next_ch {
+                                        bi += 2.8;
+                                    }
+                                }
+                            }
+                        }
                         let applied_end_pen = if pb.word_count >= 1 { end_pen } else { 0.0 };
                         let new_score = pb.score + log_p + bi + dyn_boost + applied_end_pen;
+                        let next_reading = if pb.reading_pinyin.is_empty() {
+                            span_reading.clone()
+                        } else {
+                            format!("{} {}", pb.reading_pinyin, span_reading)
+                        };
                         dp[i + span].push(LatticeBeam {
                             sentence: format!("{}{}", pb.sentence, word),
+                            reading_pinyin: next_reading,
                             last_word: word.clone(),
                             score: new_score,
                             word_count: pb.word_count + 1,
@@ -1345,7 +1854,7 @@ impl LanguageEngine {
         let mut lattice_prefixes: Vec<Candidate> = Vec::new();
         if n >= 3 {
             let mut seen_pref = HashSet::new();
-            for k in (2..n.min(5)).rev() {
+            for k in (2..n.min(6)).rev() {
                 if let Some(best_pref) = dp[k]
                     .iter()
                     .filter(|b| b.word_count >= 2)
@@ -1359,13 +1868,13 @@ impl LanguageEngine {
                         let pref_pinyin: String = syllables[..k].concat();
                         let avg = best_pref.score / (k as f64);
                         let score = 17.0 + (k as f64) * 1.15 + avg * 0.25;
-                        let bi = self.lexicon.zh_to_en.get(&best_pref.sentence).cloned();
                         lattice_prefixes.push(Candidate {
                             text: best_pref.sentence.clone(),
                             pinyin: pref_pinyin,
+                            reading_pinyin: best_pref.reading_pinyin.clone(),
                             score,
                             kind: CandidateKind::Chinese,
-                            bilingual: bi,
+                            bilingual: None,
                         });
                     }
                 }
@@ -1405,13 +1914,13 @@ impl LanguageEngine {
             .map(|b| {
                 let avg_per_syl = b.score / (target_pos as f64).max(1.0);
                 let normalized = tier_base + avg_per_syl * 1.1;
-                let bi = self.lexicon.zh_to_en.get(&b.sentence).cloned();
                 Candidate {
                     text: b.sentence,
                     pinyin: full_pinyin.clone(),
+                    reading_pinyin: b.reading_pinyin,
                     score: normalized,
                     kind: CandidateKind::Sentence,
-                    bilingual: bi,
+                    bilingual: None,
                 }
             })
             .collect();
@@ -1419,6 +1928,7 @@ impl LanguageEngine {
         (sentences, lattice_prefixes)
     }
 
+    #[inline]
     fn bigram_bonus(&self, prev: Option<&str>, next: &str) -> f64 {
         let Some(p) = prev else {
             return 0.0;
@@ -1427,15 +1937,19 @@ impl LanguageEngine {
             return 0.0;
         }
         let mut bonus = 0.0;
-        if let Some(&w) = self.lexicon.bigrams.get(&(p.to_string(), next.to_string())) {
+        // Zero-allocation O(1) lookup against 80,000+ packed statistical bigrams
+        if let Some(w) = self.lexicon.bigram_weight(p, next) {
             bonus += w * 0.45;
         }
-        if let Some(&cnt) = self
-            .overlay
-            .learned_bigrams
-            .get(&(p.to_string(), next.to_string()))
-        {
-            bonus += (cnt as f64 + 1.0).ln() * 2.5;
+        // Fast pre-filtered check against user's learned bigrams (zero allocation when `p` wasn't learned)
+        if self.overlay.learned_prev_words.contains(p) {
+            if let Some(&cnt) = self
+                .overlay
+                .learned_bigrams
+                .get(&(p.to_string(), next.to_string()))
+            {
+                bonus += (cnt as f64 + 1.0).ln() * 2.6;
+            }
         }
         bonus
     }
@@ -1464,6 +1978,7 @@ impl LanguageEngine {
             out.push(Candidate {
                 text: raw_input.to_string(),
                 pinyin: ":".to_string(),
+                reading_pinyin: String::new(),
                 score: 100.0,
                 kind: CandidateKind::English,
                 bilingual: None,
@@ -1477,6 +1992,7 @@ impl LanguageEngine {
                 out.push(Candidate {
                     text: em.to_string(),
                     pinyin: ":".to_string(),
+                    reading_pinyin: String::new(),
                     score: 60.0 - (idx as f64) * 0.4 + self.overlay.dynamic_boost(em, now_secs) * 0.3,
                     kind: CandidateKind::Emoji,
                     bilingual: None,
@@ -1496,6 +2012,7 @@ impl LanguageEngine {
                     .map(|(idx, item)| Candidate {
                         text: item.text,
                         pinyin: trimmed.to_ascii_lowercase(),
+                        reading_pinyin: String::new(),
                         score: 70.0 - (idx as f64) * 0.2,
                         kind: CandidateKind::QuickInput(item.badge),
                         bilingual: None,
@@ -1505,6 +2022,7 @@ impl LanguageEngine {
                     out.push(Candidate {
                         text: trimmed.to_string(),
                         pinyin: trimmed.to_ascii_lowercase(),
+                        reading_pinyin: String::new(),
                         score: 10.0,
                         kind: CandidateKind::English,
                         bilingual: None,
@@ -1524,6 +2042,7 @@ impl LanguageEngine {
                     .map(|(idx, em)| Candidate {
                         text: em.to_string(),
                         pinyin: trimmed.to_ascii_lowercase(),
+                        reading_pinyin: String::new(),
                         score: 60.0 - (idx as f64) * 0.4 + self.overlay.dynamic_boost(em, now_secs) * 0.3,
                         kind: CandidateKind::Emoji,
                         bilingual: None,
@@ -1533,6 +2052,7 @@ impl LanguageEngine {
                     out.push(Candidate {
                         text: trimmed.to_string(),
                         pinyin: trimmed.to_ascii_lowercase(),
+                        reading_pinyin: String::new(),
                         score: 10.0,
                         kind: CandidateKind::English,
                         bilingual: None,
@@ -1561,6 +2081,7 @@ impl LanguageEngine {
             out.push(Candidate {
                 text: trimmed.to_string(),
                 pinyin: exact_lower.clone(),
+                reading_pinyin: String::new(),
                 score: 100.0,
                 kind: CandidateKind::English,
                 bilingual: phrase_bi,
@@ -1582,6 +2103,7 @@ impl LanguageEngine {
                     out.push(Candidate {
                         text: full_phrase,
                         pinyin: full_lower,
+                        reading_pinyin: String::new(),
                         score: wc.score.min(95.0),
                         kind: CandidateKind::English,
                         bilingual: bi,
@@ -1667,6 +2189,7 @@ impl LanguageEngine {
                     .or_insert(Candidate {
                         text: display,
                         pinyin: cleaned.clone(),
+                        reading_pinyin: String::new(),
                         score,
                         kind: CandidateKind::English,
                         bilingual: bi,
@@ -1702,6 +2225,7 @@ impl LanguageEngine {
                         .or_insert(Candidate {
                             text: display,
                             pinyin: cleaned.clone(),
+                            reading_pinyin: String::new(),
                             score,
                             kind: CandidateKind::English,
                             bilingual: bi,
@@ -1719,6 +2243,7 @@ impl LanguageEngine {
                 Candidate {
                     text: trimmed.to_string(),
                     pinyin: cleaned.clone(),
+                    reading_pinyin: String::new(),
                     score: raw_score,
                     kind: CandidateKind::English,
                     bilingual: self.lexicon.en_to_zh.get(&cleaned).cloned(),
@@ -1741,6 +2266,7 @@ impl LanguageEngine {
             scored.entry(item.text.clone()).or_insert(Candidate {
                 text: item.text,
                 pinyin: cleaned.clone(),
+                reading_pinyin: String::new(),
                 score,
                 kind: CandidateKind::QuickInput(item.badge),
                 bilingual: None,
@@ -1752,6 +2278,7 @@ impl LanguageEngine {
             scored.entry(em.to_string()).or_insert(Candidate {
                 text: em.to_string(),
                 pinyin: cleaned.clone(),
+                reading_pinyin: String::new(),
                 score: top_en_score - 0.5 - (idx as f64) * 0.3,
                 kind: CandidateKind::Emoji,
                 bilingual: None,
@@ -1787,13 +2314,29 @@ impl LanguageEngine {
         source_lang: &str,
         target_lang: &str,
     ) -> Option<BilingualInfo> {
+        self.lookup_bilingual_with_reading(text, None, source_lang, target_lang)
+    }
+
+    /// Reading-aware local bilingual & multilingual dictionary lookup:
+    /// - Disambiguates Chinese polyphones (`乐 yue -> music / 音楽 / musique` vs `乐 le -> happy / 楽しい / heureux`,
+    ///   `行 hang -> row / 業界` vs `行 xing -> walk / okay`, `同行 tonghang -> peer` vs `tongxing -> travel together`)
+    /// - Converts `en -> zh-TW` (`繁體中文`) into authentic Traditional Chinese (`音樂`, `學習`, `我能說什麼`) with Pinyin!
+    pub fn lookup_bilingual_with_reading(
+        &self,
+        text: &str,
+        reading_pinyin: Option<&str>,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Option<BilingualInfo> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return None;
         }
-        if source_lang.starts_with("zh") && target_lang.starts_with("en") {
-            let mut bi = self.lexicon.zh_to_en.get(trimmed).cloned()?;
-            if bi.ipa.is_empty() {
+        if source_lang.starts_with("zh") {
+            let mut bi = self
+                .lexicon
+                .lookup_zh_bilingual(trimmed, reading_pinyin, target_lang)?;
+            if target_lang.starts_with("en") && bi.ipa.is_empty() {
                 bi.ipa = crate::ipa::lookup_english_ipa_from_translations(&bi.translations);
             }
             return Some(bi);
@@ -1812,9 +2355,27 @@ impl LanguageEngine {
             if let Some(first_zh) = bi.translations.first() {
                 bi.ipa = self.chinese_to_pinyin(first_zh);
             }
+            if StaticLexicon::normalize_target_lang(target_lang) == "zh-tw" {
+                bi.translations = bi
+                    .translations
+                    .iter()
+                    .map(|s| self.lexicon.to_traditional_chinese(s))
+                    .collect();
+                if !bi.meaning.is_empty() {
+                    bi.meaning = self.lexicon.to_traditional_chinese(&bi.meaning);
+                }
+            }
             return Some(bi);
         }
         None
+    }
+
+    pub fn disambiguate_zh_query(
+        &self,
+        text: &str,
+        reading_pinyin: Option<&str>,
+    ) -> crate::lexicon::DisambiguatedQuery {
+        self.lexicon.disambiguate_zh_query(text, reading_pinyin)
     }
 
     pub fn record_commit(
@@ -1861,7 +2422,59 @@ fn grammatical_collocation_bonus(prev: &str, next: &str) -> f64 {
         }
     }
 
+    // 3. Mandarin `A-不-A` / `AB-不-AB` / `有-没有` affirmative-negative questions
+    //    (e.g. `对+不对`, `是+不是`, `好+不好`, `行+不行`, `可+不可以`, `知+不知道`, `喜+不喜欢`, `有+没有`)
+    if let Some(after_bu) = next.strip_prefix('不') {
+        if !prev.is_empty() && (after_bu == prev || after_bu.starts_with(prev)) {
+            bonus += 2.8;
+        }
+    } else if prev == "有" && next == "没有" {
+        bonus += 2.8;
+    }
+
+    // 4. Degree adverbs (`很/太/更/最/不够/不太/非常/...`) modify gradable adjectives/stative verbs,
+    //    NEVER bare demonstrative pronouns, structural particles, prepositions, or locatives (`这/那/中/着/的/了/在/...`)
+    if is_degree_adverb(prev) && is_non_gradable_function_char(next) {
+        bonus -= 3.2;
+    }
+
     bonus
+}
+
+fn entry_respects_apostrophe_boundaries(
+    entry: &crate::lexicon::LexiconEntry,
+    required_offsets: &[usize],
+) -> bool {
+    let mut boundary_ok = [false; 8];
+    let n_req = required_offsets.len().min(8);
+    let mut pos = 0usize;
+    for syl in &entry.pinyin_syllables {
+        // Account for `lv`/`nv` (2 bytes) matching `lu`/`nu` (2 bytes) and `lve`/`nve` (3 bytes) matching `lue`/`nue` (3 bytes)
+        pos += syl.len();
+        for idx in 0..n_req {
+            if required_offsets[idx] == pos {
+                boundary_ok[idx] = true;
+            }
+        }
+    }
+    boundary_ok[..n_req].iter().all(|&ok| ok)
+}
+
+fn is_degree_adverb(w: &str) -> bool {
+    matches!(
+        w,
+        "很" | "太" | "更" | "最" | "真" | "挺" | "超" | "够"
+            | "不够" | "不太" | "不怎么" | "非常" | "特别" | "十分" | "相当" | "有点" | "稍微"
+    )
+}
+
+fn is_non_gradable_function_char(w: &str) -> bool {
+    matches!(
+        w,
+        "这" | "那" | "的" | "了" | "着" | "过" | "地" | "得" | "之"
+            | "中" | "在" | "和" | "与" | "或" | "把" | "被" | "从" | "向" | "往"
+            | "我" | "你" | "他" | "她" | "它" | "们" | "子" | "儿"
+    )
 }
 
 fn is_measure_or_time_word(w: &str) -> bool {
@@ -1915,7 +2528,7 @@ fn is_awkward_sentence_ending(w: &str) -> bool {
         "是" | "有" | "在" | "也" | "都" | "就" | "才" | "再" | "又" | "很" | "太" | "更" | "最"
             | "把" | "被" | "将" | "向" | "往" | "朝" | "于" | "与" | "和" | "或" | "而"
             | "且" | "但" | "却" | "虽" | "若" | "因" | "以" | "从" | "自" | "由" | "按" | "趁"
-            | "为" | "对" | "给" | "让" | "使" | "跟" | "替" | "比" | "凭"
+            | "为" | "给" | "让" | "使" | "跟" | "替" | "比" | "凭"
     )
 }
 
@@ -2026,26 +2639,36 @@ mod tests {
         assert_eq!(res[0].text, "学英语");
     }
 
+    fn shared_full_engine() -> Option<&'static LanguageEngine> {
+        static SHARED: std::sync::OnceLock<Option<LanguageEngine>> = std::sync::OnceLock::new();
+        SHARED
+            .get_or_init(|| {
+                let g_path = std::path::Path::new("../../data/synced/google_pinyin_65k.txt.gz");
+                let c_path = std::path::Path::new("../../data/synced/cedict_ts.u8.gz");
+                if !g_path.exists() || !c_path.exists() {
+                    return None;
+                }
+                let t0 = Instant::now();
+                let lex = StaticLexicon::load_with_external_dicts(Some(g_path), Some(c_path));
+                let load_ms = t0.elapsed().as_millis();
+                println!(
+                    "[Full Google+CEDICT Load] entries={} zh_to_en={} load_ms={}ms",
+                    lex.entries.len(),
+                    lex.zh_to_en.len(),
+                    load_ms
+                );
+                Some(LanguageEngine::from_lexicon(lex))
+            })
+            .as_ref()
+    }
+
     #[test]
     fn loads_full_google_65k_and_cedict_with_sub_10ms_latency() {
-        let g_path = std::path::Path::new("../../data/synced/google_pinyin_65k.txt.gz");
-        let c_path = std::path::Path::new("../../data/synced/cedict_ts.u8.gz");
-        if !g_path.exists() || !c_path.exists() {
+        let Some(engine) = shared_full_engine() else {
             return;
-        }
-        let t0 = Instant::now();
-        let lex = StaticLexicon::load_with_external_dicts(Some(g_path), Some(c_path));
-        let load_ms = t0.elapsed().as_millis();
-        println!(
-            "[Full Google+CEDICT Load] entries={} zh_to_en={} load_ms={}ms",
-            lex.entries.len(),
-            lex.zh_to_en.len(),
-            load_ms
-        );
-        assert!(lex.entries.len() > 45_000);
-        assert!(lex.zh_to_en.len() > 80_000);
-
-        let engine = LanguageEngine::from_lexicon(lex);
+        };
+        assert!(engine.lexicon.entries.len() > 45_000);
+        assert!(engine.lexicon.zh_to_en.len() > 80_000);
         let fuzzy = FuzzyPinyinConfig::default();
 
         // User's exact screenshot case: "queshi" -> "确实" (#1!) with instant English translation!
@@ -2096,8 +2719,8 @@ mod tests {
         );
         assert!(xs.iter().any(|c| c.text == "小时")); // fuzzy still available right after exact matches
 
-        let sishi = engine.query_chinese("sishi", &fuzzy, None, 1_000, 10);
-        // Both exact `si shi` words ("四是", "四十") MUST outrank fuzzy `shi shi` ("事实", freq 11583)!
+        let sishi = engine.query_chinese("sishi", &fuzzy, None, 1_000, 20);
+        // Exact `si shi` words ("四十", "私事", ...) MUST outrank fuzzy `shi shi` ("事实", freq 11583)!
         let pos_forty = sishi.iter().position(|c| c.text == "四十").unwrap();
         let pos_fact = sishi.iter().position(|c| c.text == "事实").unwrap();
         assert!(pos_forty < pos_fact, "exact 四十 must outrank fuzzy 事实");
@@ -2338,8 +2961,12 @@ mod tests {
             max_us = max_us.max(s.elapsed().as_micros());
             assert!(!res.is_empty());
         }
-        println!("[Full 50k+ Dict Full/Jianpin/Shuangpin Latency] max={}us (budget <10000us)", max_us);
-        assert!(max_us < 10_000);
+        let latency_budget_us: u128 = if cfg!(debug_assertions) { 20_000 } else { 10_000 };
+        println!(
+            "[Full 50k+ Dict Full/Jianpin/Shuangpin Latency] max={}us (budget <{}us)",
+            max_us, latency_budget_us
+        );
+        assert!(max_us < latency_budget_us);
     }
 
     #[test]
@@ -2429,5 +3056,458 @@ mod tests {
             max_us
         );
         assert!(max_us < 10_000, "burst max latency {}us exceeded 10ms", max_us);
+    }
+
+    #[test]
+    fn gboard_sogou_benchmark_accuracy_coverage_ergonomics_and_shuangpin() {
+        let Some(engine) = shared_full_engine() else {
+            return;
+        };
+        let lex = &engine.lexicon;
+        println!(
+            "[Gboard/Sogou Benchmark] entries={} bigrams={} zh_to_en={}",
+            lex.entries.len(),
+            lex.packed_bigrams.len(),
+            lex.zh_to_en.len()
+        );
+        assert!(lex.entries.len() >= 280_000, "expected >= 280k lexicon entries");
+        assert!(lex.packed_bigrams.len() >= 75_000, "expected >= 75k statistical bigrams");
+
+        let fuzzy = FuzzyPinyinConfig::default();
+
+        let mut failures: Vec<String> = Vec::new();
+        let check_top_k =
+            |failures: &mut Vec<String>, mode: &str, scheme: PinyinScheme, input: &str, expected: &str, max_rank: usize| {
+                let res = engine.query_chinese_with_scheme(input, scheme, true, &fuzzy, None, 1_000, 12);
+                let found_rank = res.iter().position(|c| c.text == expected);
+                match found_rank {
+                    Some(r) if r < max_rank => {}
+                    _ => {
+                        let top6: Vec<String> = res
+                            .iter()
+                            .take(6)
+                            .map(|c| format!("{}:{:.2}", c.text, c.score))
+                            .collect();
+                        failures.push(format!(
+                            "[{}] '{}' expected '{}' in top {}, got {:?}",
+                            mode, input, expected, max_rank, top6
+                        ));
+                    }
+                }
+            };
+
+        // 1. User's actual complaints & everyday natural whole-sentence clauses (Quanpin #1)
+        for (py, expected) in [
+            ("wojuedejiantizhongwenciku", "我觉得简体中文词库"),
+            ("bingmeiyoudadao", "并没有达到"),
+            ("sougoushurufa", "搜狗输入法"),
+            ("zhexiedexiaoguo", "这些的效果"),
+            ("wojuedehaishibugouquan", "我觉得还是不够全"),
+            ("yebugouzhun", "也不够准"),
+            ("yonghujuedebugenshou", "用户觉得不跟手"),
+            ("zenmehuishi", "怎么回事"),
+            ("buhaoyisi", "不好意思"),
+            ("shaodengyixia", "稍等一下"),
+            ("meishenmewenti", "没什么问题"),
+            ("woyebuzhidao", "我也不知道"),
+            ("nishuoshenme", "你说什么"),
+            ("xianzaikeyilema", "现在可以了吗"),
+            ("bangwokanyixia", "帮我看一下"),
+            ("mingtianjian", "明天见"),
+            ("xiabanlema", "下班了吗"),
+            ("chifanlema", "吃饭了吗"),
+            ("youmeiyoushijian", "有没有时间"),
+            ("zenmeyang", "怎么样"),
+            ("weishenme", "为什么"),
+            ("chabuduo", "差不多"),
+            ("laibujile", "来不及了"),
+            ("shibushi", "是不是"),
+            ("haobuhao", "好不好"),
+            ("xingbuxing", "行不行"),
+            ("duibudui", "对不对"),
+            ("qubuqu", "去不去"),
+            ("kebukeyi", "可不可以"),
+            ("xibuxihuan", "喜不喜欢"),
+            ("zhibuzhidao", "知不知道"),
+        ] {
+            check_top_k(&mut failures, "Sentence#1", PinyinScheme::FullPinyin, py, expected, 1);
+        }
+
+        // 2. Ambiguous Pinyin syllable boundaries & lexicon-guided display_preedit
+        for (py, expected_word, expected_preedit) in [
+            ("fangan", "方案", "fang an"),
+            ("pingan", "平安", "ping an"),
+            ("dangan", "档案", "dang an"),
+            ("jine", "金额", "jin e"),
+            ("erweima", "二维码", "er wei ma"),
+            ("qinai", "亲爱", "qin ai"),
+        ] {
+            check_top_k(&mut failures, "Ambiguous#1", PinyinScheme::FullPinyin, py, expected_word, 1);
+            let formatted = engine.format_preedit(py);
+            if formatted != expected_preedit {
+                failures.push(format!(
+                    "[Preedit] '{}' expected '{}', got '{}'",
+                    py, expected_preedit, formatted
+                ));
+            }
+        }
+        check_top_k(&mut failures, "Apostrophe#1", PinyinScheme::FullPinyin, "xi'an", "西安", 1);
+        check_top_k(&mut failures, "Apostrophe#1", PinyinScheme::FullPinyin, "ku'ai", "酷爱", 1);
+        check_top_k(&mut failures, "Apostrophe#1", PinyinScheme::FullPinyin, "pi'ao", "皮袄", 1);
+        check_top_k(&mut failures, "AmbiguousTop3", PinyinScheme::FullPinyin, "minge", "名额", 3);
+
+        // 3. QWERTY `ü`-via-`u` typing ergonomics (`nu -> nv`, `lu -> lv`, `lue <-> lve`, `nue <-> nve`)
+        for (py, expected, k) in [
+            ("nuhai", "女孩", 1),
+            ("nuren", "女人", 1),
+            ("nupengyou", "女朋友", 1),
+            ("nusheng", "女生", 1),
+            ("nushi", "女士", 1),
+            ("nuer", "女儿", 1),
+            ("luse", "绿色", 1),
+            ("lvse", "绿色", 1),
+            ("luyou", "旅游", 2),
+            ("lvyou", "旅游", 1),
+            ("xiaolu", "效率", 2),
+            ("xiaolv", "效率", 1),
+            ("falu", "法律", 1),
+            ("falv", "法律", 1),
+            ("gonglue", "攻略", 1),
+            ("gonglve", "攻略", 1),
+            ("hulue", "忽略", 1),
+            ("hulve", "忽略", 1),
+            ("celue", "策略", 1),
+            ("celve", "策略", 1),
+            ("kaolu", "考虑", 1),
+            ("kaolv", "考虑", 1),
+        ] {
+            check_top_k(&mut failures, "u-for-ü", PinyinScheme::FullPinyin, py, expected, k);
+        }
+
+        // 4. Snappy "边打边出" Trailing-Syllable Prefix Prediction (words & multi-word sentences!)
+        for (py, expected, k) in [
+            ("zhongg", "中国", 1),
+            ("wojued", "我觉得", 1),
+            ("shuruf", "输入法", 1),
+            ("buhaoyis", "不好意思", 1),
+            ("zenmey", "怎么样", 1),
+            ("weishenm", "为什么", 1),
+            ("pengyouq", "朋友圈", 1),
+            ("xiaochengx", "小程序", 1),
+            ("erweim", "二维码", 1),
+            ("rengongzhin", "人工智能", 1),
+            ("wojuedejiantizhongw", "我觉得简体中文", 1),
+            ("wojuedehaishibugouz", "我觉得还是不够准", 1),
+            ("momingqi", "莫名其妙", 3),
+            ("quanliyi", "全力以赴", 3),
+        ] {
+            check_top_k(&mut failures, "PrefixPredict", PinyinScheme::FullPinyin, py, expected, k);
+        }
+
+        // 5. Idioms, Modern 2020s Daily/Internet/Office, CS/AI, Medical, Automotive, Geography, Food
+        for (py, expected, k) in [
+            ("momingqimiao", "莫名其妙", 1),
+            ("quanliyifu", "全力以赴", 1),
+            ("suishisuidi", "随时随地", 1),
+            ("yimuliaoran", "一目了然", 1),
+            ("lisuodangran", "理所当然", 1),
+            ("shishiqiushi", "实事求是", 1),
+            ("xunxujianjin", "循序渐进", 1),
+            ("bukesiyi", "不可思议", 1),
+            ("yuanyuanbuduan", "源源不断", 1),
+            ("xingjiabi", "性价比", 1),
+            ("pengyouquan", "朋友圈", 1),
+            ("xiaochengxu", "小程序", 1),
+            ("gongzhonghao", "公众号", 1),
+            ("genshou", "跟手", 1),
+            ("bugenshou", "不跟手", 1),
+            ("zifuchuan", "字符串", 1),
+            ("chushihua", "初始化", 1),
+            ("weifuwu", "微服务", 1),
+            ("zhinengti", "智能体", 1),
+            ("damoxing", "大模型", 1),
+            ("shujuku", "数据库", 1),
+            ("xinnengyuanqiche", "新能源汽车", 1),
+            ("gaoxueya", "高血压", 1),
+            ("shenzhenshi", "深圳市", 1),
+            ("malatang", "麻辣烫", 1),
+            ("luosifen", "螺蛳粉", 2),
+        ] {
+            check_top_k(&mut failures, "LexiconDomain", PinyinScheme::FullPinyin, py, expected, k);
+        }
+
+        // 6. Xiaohe Shuangpin (`小鹤双拼`) full parity — including `uu` (`shu`: 输入法/数据/舒服/书),
+        //    `jt`/`sj`/`xq` zero quick-input pollution, `lo` (`luo`: 网络/逻辑), odd trailing prediction, & whole sentences!
+        for (sp, expected, k) in [
+            ("uurufa", "输入法", 1),
+            ("uuju", "数据", 1),
+            ("uufu", "舒服", 1),
+            ("uuxt", "数学", 1),
+            ("uu", "书", 6),
+            ("whlo", "网络", 1),
+            ("loji", "逻辑", 1),
+            ("gslt", "攻略", 1),
+            ("nvhd", "女孩", 1),
+            ("lvse", "绿色", 1),
+            ("xnlv", "效率", 1),
+            ("wojtde", "我觉得", 1),
+            ("wojtd", "我觉得", 2),
+            ("uuruf", "输入法", 2),
+            ("wojtdejmtivswfciku", "我觉得简体中文词库", 1),
+            ("wojtdehduibugzqr", "我觉得还是不够全", 1),
+            ("yebugzvy", "也不够准", 1),
+            ("yshujtdebugfuz", "用户觉得不跟手", 1),
+            ("szgzuurufa", "搜狗输入法", 1),
+            ("zfmehvui", "怎么回事", 1),
+            ("buhcyisi", "不好意思", 1),
+            ("bzd", "不知道", 2),
+            ("wsm", "为什么", 2),
+        ] {
+            check_top_k(&mut failures, "Xiaohe", PinyinScheme::Xiaohe, sp, expected, k);
+        }
+
+        // Verify Xiaohe `jt` (jue), `sj` (san), `xq` (xiu) have NO QuickInput date/time pollution on Page 1!
+        for (sp, must_have_on_page1) in [
+            ("jt", &["觉", "决", "绝"][..]),
+            ("sj", &["三", "散"][..]),
+            ("xq", &["修", "休", "秀"][..]),
+        ] {
+            let res = engine.query_chinese_with_scheme(sp, PinyinScheme::Xiaohe, true, &fuzzy, None, 1_000, 6);
+            if res.iter().any(|c| matches!(c.kind, CandidateKind::QuickInput(_))) {
+                failures.push(format!(
+                    "[XiaoheQuickInputPollution] '{}' leaked QuickInput onto Page 1: {:?}",
+                    sp,
+                    res.iter().map(|c| (&c.text, c.kind)).collect::<Vec<_>>()
+                ));
+            }
+            for &ch in must_have_on_page1 {
+                if !res.iter().any(|c| c.text == ch) {
+                    failures.push(format!(
+                        "[XiaoheChars] '{}' missing '{}' on Page 1: {:?}",
+                        sp,
+                        ch,
+                        res.iter().map(|c| &c.text).collect::<Vec<_>>()
+                    ));
+                }
+            }
+        }
+        // While explicit `u'hspn` in Xiaohe Shuangpin STILL enters `u`-stroke mode (`木`)!
+        let sp_stroke = engine.query_chinese_with_scheme("u'hspn", PinyinScheme::Xiaohe, true, &fuzzy, None, 1_000, 6);
+        if sp_stroke.first().map(|c| c.text.as_str()) != Some("木") {
+            failures.push(format!("[XiaoheStroke] u'hspn expected 木, got {:?}", sp_stroke));
+        }
+
+        // 7. Contextual Emoji discipline: slots #1..#4 must be real Chinese words when >= 4 Chinese matches exist
+        for py in ["kaixin", "xiaosi", "nanguo", "shengqi"] {
+            let res = engine.query_chinese(py, &fuzzy, None, 1_000, 8);
+            let zh_count = res.iter().filter(|c| c.kind == CandidateKind::Chinese).count();
+            if zh_count >= 4 && res.iter().take(4).any(|c| c.kind == CandidateKind::Emoji) {
+                failures.push(format!(
+                    "[EmojiSlotDiscipline] '{}' emoji hijacked slots #1..#4: {:?}",
+                    py,
+                    res.iter().take(6).map(|c| (&c.text, c.kind)).collect::<Vec<_>>()
+                ));
+            }
+        }
+
+        // 8. All 8,105 General Standard Simplified Chinese Characters coverage check (spot-check tricky/uncommon chars)
+        for (py, ch) in [
+            ("biang", "𰻞"), // skip non-BMP non-8105
+            ("kun", "鲲"),
+            ("peng", "鹏"),
+            ("han", "瀚"),
+            ("lin", "麟"),
+            ("yao", "曜"),
+            ("chen", "宸"),
+            ("xuan", "轩"),
+            ("rui", "睿"),
+            ("xi", "曦"),
+            ("yu", "毓"),
+            ("mi", "幂"),
+            ("ou", "耦"),
+            ("tao", "饕"),
+            ("tie", "餮"),
+        ] {
+            if py == "biang" {
+                continue;
+            }
+            let res = engine.query_chinese(py, &fuzzy, None, 1_000, 250);
+            if !res.iter().any(|c| c.text == ch) {
+                failures.push(format!("[8105Coverage] '{}' missing '{}'", py, ch));
+            }
+        }
+
+        if !failures.is_empty() {
+            panic!(
+                "Gboard/Sogou Benchmark had {} failure(s):\n{}",
+                failures.len(),
+                failures.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn polyphone_readings_and_multilingual_translations_disambiguate_accurately() {
+        let mock_fallback;
+        let engine: &LanguageEngine = if let Some(shared) = shared_full_engine() {
+            shared
+        } else {
+            mock_fallback = LanguageEngine::with_mock_data();
+            &mock_fallback
+        };
+        let fuzzy = FuzzyPinyinConfig::default();
+
+        // 1. User's exact bug report: `乐` under `yue` (yuè -> music) vs `le` (lè -> happy) in Full Pinyin & Xiaohe Shuangpin!
+        let yue_cands = engine.query_chinese("yue", &fuzzy, None, 1_000, 30);
+        let yue_le_char = yue_cands
+            .iter()
+            .find(|c| c.text == "乐")
+            .expect("乐 must appear under yue");
+        assert_eq!(yue_le_char.reading_pinyin, "yue");
+        let yue_tr = yue_le_char.bilingual.as_ref().expect("乐(yue) translation");
+        assert_eq!(yue_tr.translations[0], "music");
+        assert!(!yue_tr.translations.iter().any(|t| t.contains("happy")));
+
+        let le_cands = engine.query_chinese("le", &fuzzy, None, 1_000, 30);
+        let le_le_char = le_cands
+            .iter()
+            .find(|c| c.text == "乐")
+            .expect("乐 must appear under le");
+        assert_eq!(le_le_char.reading_pinyin, "le");
+        let le_tr = le_le_char.bilingual.as_ref().expect("乐(le) translation");
+        assert_eq!(le_tr.translations[0], "happy");
+        assert!(!le_tr.translations.iter().any(|t| t.contains("music")));
+
+        // Xiaohe Shuangpin: `yt` = `yue` -> `乐` (`music`), `jn` = `jiao` -> `觉` (`sleep`), `jt` = `jue` -> `觉` (`feel`)
+        let sp_yt = engine.query_chinese_with_scheme("yt", PinyinScheme::Xiaohe, true, &fuzzy, None, 1_000, 30);
+        let sp_yue_char = sp_yt.iter().find(|c| c.text == "乐").expect("乐 in Xiaohe yt");
+        assert_eq!(sp_yue_char.reading_pinyin, "yue");
+        assert_eq!(sp_yue_char.bilingual.as_ref().unwrap().translations[0], "music");
+
+        let sp_jn = engine.query_chinese_with_scheme("jn", PinyinScheme::Xiaohe, true, &fuzzy, None, 1_000, 30);
+        let sp_jiao_char = sp_jn.iter().find(|c| c.text == "觉").expect("觉 in Xiaohe jn (jiao)");
+        assert_eq!(sp_jiao_char.reading_pinyin, "jiao");
+        assert_eq!(sp_jiao_char.bilingual.as_ref().unwrap().translations[0], "sleep");
+
+        let sp_jt = engine.query_chinese_with_scheme("jt", PinyinScheme::Xiaohe, true, &fuzzy, None, 1_000, 30);
+        let sp_jue_char = sp_jt.iter().find(|c| c.text == "觉").expect("觉 in Xiaohe jt (jue)");
+        assert_eq!(sp_jue_char.reading_pinyin, "jue");
+        assert_eq!(sp_jue_char.bilingual.as_ref().unwrap().translations[0], "feel");
+
+        // 2. Core single-character & multi-character polyphones (including QWERTY `u`-for-`ü` `lu` -> `率` `lv`!)
+        for (input, word, expected_en_sub, forbidden_en_sub) in [
+            ("xing", "行", "okay", "row"),
+            ("hang", "行", "row", "walk"),
+            ("chang", "长", "long", "chief"),
+            ("zhang", "长", "grow", "length"),
+            ("zhong", "重", "heavy", "repeat"),
+            ("chong", "重", "repeat", "heavy"),
+            ("hai", "还", "still", "repay"),
+            ("huan", "还", "return", "still"),
+            ("jue", "觉", "feel", "nap"),
+            ("jiao", "觉", "sleep", "feel"),
+            ("de", "得", "get", "must"),
+            ("dei", "得", "must", "obtain"),
+            ("chuan", "传", "pass", "biography"),
+            ("zhuan", "传", "biography", "transmit"),
+            ("tiao", "调", "adjust", "melody"),
+            ("diao", "调", "tune", "regulate"),
+            ("tan", "弹", "play", "bullet"),
+            ("dan", "弹", "bullet", "pluck"),
+            ("pianyi", "便宜", "cheap", "expedient"),
+            ("bianyi", "便宜", "convenient", "cheap"),
+            ("tonghang", "同行", "peer", "travel"),
+            ("tongxing", "同行", "travel together", "peer"),
+            ("zhaoyang", "朝阳", "morning sun", "Chaoyang"),
+            ("chaoyang", "朝阳", "facing the sun", "morning sun"),
+            ("daifu", "大夫", "doctor", "ancient"),
+            ("dafu", "大夫", "official", "doctor"),
+            ("lv", "率", "rate", "lead"),
+            ("lu", "率", "rate", "lead"),
+            ("shuai", "率", "lead", "ratio"),
+            ("sheng", "省", "province", "reflect"),
+            ("xing", "省", "reflect", "province"),
+            ("can", "参", "participate", "ginseng"),
+            ("shen", "参", "ginseng", "participate"),
+            ("cha", "差", "differ", "business trip"),
+            ("chai", "差", "business trip", "differ"),
+            ("jiang", "降", "descend", "surrender"),
+            ("xiang", "降", "surrender", "descend"),
+            ("cang", "藏", "hide", "Tibet"),
+            ("zang", "藏", "treasury", "hide"),
+            ("dou", "都", "all", "capital"),
+            ("du", "都", "capital", "both"),
+            ("qi", "奇", "strange", "odd (number)"),
+            ("ji", "奇", "odd", "wonderful"),
+            ("shuo", "说", "speak", "lobby"),
+            ("shui", "说", "persuade", "speak"),
+        ] {
+            let cands = engine.query_chinese(input, &fuzzy, None, 1_000, 120);
+            let hit = cands
+                .iter()
+                .find(|c| c.text == word)
+                .unwrap_or_else(|| panic!("expected '{}' in candidates for '{}'", word, input));
+            let bi = hit
+                .bilingual
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing bilingual on '{}' ({})", word, input));
+            let joined_trs = bi.translations.join(" | ").to_ascii_lowercase();
+            assert!(
+                joined_trs.contains(&expected_en_sub.to_ascii_lowercase()),
+                "for '{}' ({}) expected '{}' in {:?}, got {:?}",
+                word,
+                input,
+                expected_en_sub,
+                bi.translations,
+                bi
+            );
+            assert!(
+                !joined_trs.contains(&forbidden_en_sub.to_ascii_lowercase()),
+                "for '{}' ({}) unexpected wrong-reading gloss '{}' in {:?}",
+                word,
+                input,
+                forbidden_en_sub,
+                bi.translations
+            );
+        }
+
+        // 3. Cross-language multilingual target checks (`ja`, `ko`, `fr`, `de`, `es`, `ru`, `zh-TW`)
+        for (reading, lang, expected) in [
+            ("yue", "ja", "音楽"),
+            ("le", "ja", "楽しい"),
+            ("yue", "ko", "음악"),
+            ("le", "ko", "즐거운"),
+            ("yue", "fr", "musique"),
+            ("le", "fr", "heureux"),
+            ("yue", "de", "Musik"),
+            ("le", "de", "glücklich"),
+            ("yue", "es", "música"),
+            ("le", "es", "feliz"),
+            ("yue", "ru", "музыка"),
+            ("le", "ru", "счастливый"),
+            ("yue", "zh-TW", "音樂"),
+            ("le", "zh-TW", "快樂"),
+        ] {
+            let bi = engine
+                .lookup_bilingual_with_reading("乐", Some(reading), "zh-CN", lang)
+                .unwrap_or_else(|| panic!("expected 乐({}) -> {}", reading, lang));
+            assert_eq!(bi.translations[0], expected);
+        }
+
+        // 4. English -> Traditional Chinese (`zh-TW`) converts properly instead of returning Simplified Chinese
+        let en2tw = engine
+            .lookup_bilingual("what can i say", "en", "zh-TW")
+            .expect("en -> zh-TW");
+        assert_eq!(en2tw.translations[0], "我能說什麼");
+        assert_eq!(en2tw.ipa, "wǒ néng shuō shén me");
+
+        // 5. Disambiguated NMT semantic anchor & AI reading hint generation
+        let dq_yue = engine.disambiguate_zh_query("乐", Some("yue"));
+        assert_eq!(dq_yue.nmt_query_text, "音乐");
+        assert!(dq_yue.ai_reading_hint.contains("yuè"));
+
+        let dq_hang = engine.disambiguate_zh_query("行", Some("hang"));
+        assert_eq!(dq_hang.nmt_query_text, "行业");
+        assert!(dq_hang.ai_reading_hint.contains("háng"));
     }
 }

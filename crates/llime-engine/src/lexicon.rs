@@ -12,6 +12,11 @@ pub const MOCK_BIGRAMS_TSV: &str = include_str!("../../../data/mock_bigrams.tsv"
 pub const BASE_CHARS_TSV: &str = include_str!("../../../data/base_chars.tsv");
 pub const IDIOMATIC_PHRASES_TSV: &str = include_str!("../../../data/idiomatic_phrases.tsv");
 pub const ENGLISH_CORE_TSV: &str = include_str!("../../../data/english_core.tsv");
+pub const POLYPHONE_READINGS_TSV: &str = include_str!("../../../data/polyphone_readings.tsv");
+/// Embedded 230k+ calibrated Simplified Chinese extended lexicon (MIT / Apache-2.0 / THUOCL open corpora).
+pub const ZH_LEXICON_EXT_TSV_GZ: &[u8] = include_bytes!("../../../data/zh_lexicon_ext.tsv.gz");
+/// Embedded 80k+ statistical Simplified Chinese word bigram language model (Apache-2.0 / MIT open corpora).
+pub const ZH_BIGRAMS_TSV_GZ: &[u8] = include_bytes!("../../../data/zh_bigrams.tsv.gz");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BilingualInfo {
@@ -21,6 +26,32 @@ pub struct BilingualInfo {
     pub pos: String,
     pub meaning: String,
     pub example: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PolyphoneSenseMeta {
+    pub word: String,
+    pub toneless_pinyin: String,
+    pub tone_pinyin: String,
+    pub semantic_anchor_zh: String,
+    pub pos: String,
+    pub meaning_zh: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisambiguatedQuery {
+    /// Normalized toneless joined reading (e.g. `"yue"`, `"hang"`, `"tonghang"`).
+    pub reading_key: String,
+    /// Unambiguous query text for Traditional NMT engines (`"音乐"` for `("乐", "yue")`, or original text).
+    pub nmt_query_text: String,
+    /// Source language for `nmt_query_text` (`"zh-CN"`, or `"en"` when pivoting a rare CC-CEDICT polyphone).
+    pub nmt_query_lang: String,
+    /// Pronunciation & sense disambiguation note for AI LLM prompts.
+    pub ai_reading_hint: String,
+    /// Reading-specific Chinese meaning gloss (e.g. `"[yuè] 音乐；乐曲；五音"`).
+    pub meaning_hint: String,
+    /// Reading-specific part-of-speech if known.
+    pub pos_hint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,48 +119,76 @@ pub struct StaticLexicon {
     pub initial_dat: DoubleArrayTrie,
     pub english_dat: DoubleArrayTrie,
     pub zh_to_en: HashMap<String, BilingualInfo>,
+    /// Reading-specific Chinese -> English dictionary: `(word, toneless_pinyin_joined) -> BilingualInfo`.
+    pub zh_reading_to_en: HashMap<(String, String), BilingualInfo>,
+    /// Reading-specific Chinese -> Multilingual dictionary: `(word, toneless_pinyin_joined, target_lang_norm) -> BilingualInfo`.
+    pub zh_reading_multilingual: HashMap<(String, String, String), BilingualInfo>,
+    /// Reading-specific tone & semantic anchor table for polyphone disambiguation across online/offline NMT & AI.
+    pub polyphone_meta: HashMap<(String, String), PolyphoneSenseMeta>,
+    /// Set of Chinese characters/words with multiple distinct toneless Pinyin readings.
+    pub polyphone_words: HashSet<String>,
+    /// `(word, toneless_pinyin_joined) -> tone_marked_pinyin` (e.g. `("乐", "yue") -> "yuè"`).
+    pub cedict_readings: HashMap<(String, String), String>,
+    /// Simplified -> Traditional word/char mapping harvested from CC-CEDICT for `zh-TW` / `zh-Hant` support.
+    pub simp_to_trad: HashMap<String, String>,
     pub en_to_zh: HashMap<String, BilingualInfo>,
     /// Chinese word/character -> tone-marked Pinyin (from CC-CEDICT + fallback Pinyin table)
     /// so English -> Chinese learners always see authentic Pinyin (e.g. `wǒ néng shuō shén me`)!
     pub zh_to_pinyin: Arc<HashMap<String, String>>,
     /// English word frequency map (for ranking English mode candidates cleanly).
     pub en_word_freq: HashMap<String, u32>,
-    pub bigrams: HashMap<(String, String), f64>,
+    /// Compact interned word -> u32 ID table for zero-allocation O(1) Viterbi bigram lookups.
+    pub word_to_id: HashMap<String, u32>,
+    /// Packed `((prev_id as u64) << 32) | (next_id as u64)` -> statistical bigram weight (`f32`).
+    pub packed_bigrams: HashMap<u64, f32>,
     pub word_freq: HashMap<String, u32>,
     /// True log(total_corpus_frequency) for mathematically exact negative log-prob Viterbi scoring.
     pub log_total_freq: f64,
 }
 
 impl StaticLexicon {
-    /// Load the built-in Mock bilingual lexicon, full common Hanzi base table, and N-gram bigrams.
+    /// Load the built-in Mock bilingual lexicon, modern 2020s overlay, full common Hanzi base table, and N-gram bigrams.
     pub fn load_mock() -> Self {
-        let combined = format!("{}\n{}", MOCK_LEXICON_TSV, MODERN_LEXICON_TSV);
-        Self::build_lexicon(&combined, BASE_CHARS_TSV, MOCK_BIGRAMS_TSV, None, None)
+        Self::build_lexicon_internal(
+            MOCK_LEXICON_TSV,
+            Some(MODERN_LEXICON_TSV),
+            BASE_CHARS_TSV,
+            MOCK_BIGRAMS_TSV,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
-    /// Load full lexicon combining:
-    /// 1. Curated bilingual Mock + Modern CS/AI/Everyday lexicon
+    /// Load full production lexicon combining:
+    /// 1. Curated bilingual Mock + Modern 2020s CS/AI/Everyday lexicon
     /// 2. Official Google AOSP PinyinIME 65,105-word dictionary (plain or .gz)
-    /// 3. Official MDBG CC-CEDICT 125k bilingual dictionary (plain or .gz, both translation & missing Pinyin entries)
-    /// 4. Complete common single-character base table + bigrams
+    /// 3. Embedded 230,000+ calibrated Simplified Chinese extended lexicon (8,105 standard chars, idioms, THUOCL Sogou domains, Jieba, phrase-pinyin)
+    /// 4. Embedded 80,000+ statistical Chinese word-level Bigram Language Model
+    /// 5. Official MDBG CC-CEDICT 125k bilingual dictionary (plain or .gz)
     pub fn load_with_external_dicts(
         google_pinyin_path: Option<&Path>,
         cedict_path: Option<&Path>,
     ) -> Self {
         let google_txt = google_pinyin_path.and_then(read_text_or_gz);
         let cedict_txt = cedict_path.and_then(read_text_or_gz);
-        let combined = format!("{}\n{}", MOCK_LEXICON_TSV, MODERN_LEXICON_TSV);
-        Self::build_lexicon(
-            &combined,
+        let ext_lex_txt = decompress_gz_bytes(ZH_LEXICON_EXT_TSV_GZ);
+        let ext_bg_txt = decompress_gz_bytes(ZH_BIGRAMS_TSV_GZ);
+        Self::build_lexicon_internal(
+            MOCK_LEXICON_TSV,
+            Some(MODERN_LEXICON_TSV),
             BASE_CHARS_TSV,
             MOCK_BIGRAMS_TSV,
             google_txt.as_deref(),
             cedict_txt.as_deref(),
+            ext_lex_txt.as_deref(),
+            ext_bg_txt.as_deref(),
         )
     }
 
     pub fn from_tsv(lexicon_tsv: &str, bigrams_tsv: &str) -> Self {
-        Self::build_lexicon(lexicon_tsv, "", bigrams_tsv, None, None)
+        Self::build_lexicon_internal(lexicon_tsv, None, "", bigrams_tsv, None, None, None, None)
     }
 
     pub fn from_tsv_with_base_chars(
@@ -137,7 +196,16 @@ impl StaticLexicon {
         base_chars_tsv: &str,
         bigrams_tsv: &str,
     ) -> Self {
-        Self::build_lexicon(lexicon_tsv, base_chars_tsv, bigrams_tsv, None, None)
+        Self::build_lexicon_internal(
+            lexicon_tsv,
+            None,
+            base_chars_tsv,
+            bigrams_tsv,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn build_lexicon(
@@ -147,8 +215,281 @@ impl StaticLexicon {
         google_pinyin_txt: Option<&str>,
         cedict_txt: Option<&str>,
     ) -> Self {
+        Self::build_lexicon_internal(
+            lexicon_tsv,
+            None,
+            base_chars_tsv,
+            bigrams_tsv,
+            google_pinyin_txt,
+            cedict_txt,
+            None,
+            None,
+        )
+    }
+
+    /// Zero-allocation O(1) statistical bigram lookup (`prev_word -> next_word`).
+    #[inline]
+    pub fn bigram_weight(&self, prev: &str, next: &str) -> Option<f64> {
+        let &pid = self.word_to_id.get(prev)?;
+        let &nid = self.word_to_id.get(next)?;
+        let key = ((pid as u64) << 32) | (nid as u64);
+        self.packed_bigrams.get(&key).map(|&w| w as f64)
+    }
+
+    /// Resolve reading-aware bilingual gloss lazily so we don't clone 300k `BilingualInfo` structs during lexicon startup.
+    #[inline]
+    pub fn bilingual_for(&self, entry: &LexiconEntry) -> Option<BilingualInfo> {
+        if let Some(ref bi) = entry.bilingual {
+            Some(bi.clone())
+        } else {
+            self.lookup_zh_bilingual(&entry.word, Some(&entry.pinyin_joined), "en")
+        }
+    }
+
+    /// Normalize a raw Pinyin reading string into a compact toneless key (`"yīn'yuè"` / `"yin yue"` -> `"yinyue"`).
+    pub fn normalize_reading_key(raw_reading: &str) -> String {
+        raw_reading
+            .trim()
+            .to_ascii_lowercase()
+            .replace("u:", "v")
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .collect()
+    }
+
+    /// Normalize target language code (`"en-US"` -> `"en"`, `"zh-TW"` / `"zh-Hant"` -> `"zh-tw"`, `"jp"` -> `"ja"`, etc.).
+    pub fn normalize_target_lang(code: &str) -> String {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "en-gb" => "en".to_string(),
+            "ja" | "jp" => "ja".to_string(),
+            "ko" | "kr" => "ko".to_string(),
+            "fr" | "fr-fr" => "fr".to_string(),
+            "de" | "de-de" => "de".to_string(),
+            "es" | "es-es" => "es".to_string(),
+            "ru" | "ru-ru" => "ru".to_string(),
+            "zh-tw" | "zh-hk" | "zh-hant" | "tw" => "zh-tw".to_string(),
+            "zh" | "zh-cn" | "zh-hans" | "cn" => "zh-cn".to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    /// Convert Simplified Chinese text into Traditional Chinese using longest-match over CC-CEDICT `(simp -> trad)`.
+    pub fn to_traditional_chinese(&self, text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let n = chars.len();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0usize;
+        while i < n {
+            if !is_cjk_char(chars[i]) {
+                out.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            let max_span = (n - i).min(5);
+            let mut matched = false;
+            for span in (1..=max_span).rev() {
+                let slice: String = chars[i..i + span].iter().collect();
+                if let Some(trad) = self.simp_to_trad.get(&slice) {
+                    out.push_str(trad);
+                    i += span;
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Reading-aware local Chinese -> Target Language dictionary lookup (`en`, `ja`, `ko`, `fr`, `de`, `es`, `ru`, `zh-TW`).
+    pub fn lookup_zh_bilingual(
+        &self,
+        word: &str,
+        reading_pinyin: Option<&str>,
+        target_lang: &str,
+    ) -> Option<BilingualInfo> {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let target = Self::normalize_target_lang(target_lang);
+        let reading_norm = reading_pinyin
+            .map(Self::normalize_reading_key)
+            .filter(|s| !s.is_empty());
+
+        if target == "en" {
+            if let Some(ref r) = reading_norm {
+                for cand_r in reading_key_variants(r).into_iter().flatten() {
+                    if let Some(bi) = self.zh_reading_to_en.get(&(trimmed.to_string(), cand_r)) {
+                        return Some(bi.clone());
+                    }
+                }
+                // If this word is a known multi-reading polyphone and the specific typed reading has no local
+                // English gloss, do NOT return a mismatched reading's translation!
+                if self.polyphone_words.contains(trimmed) {
+                    return None;
+                }
+            }
+            return self.zh_to_en.get(trimmed).cloned();
+        }
+
+        // Multilingual local reading-specific lookup (`ja`, `ko`, `fr`, `de`, `es`, `ru`, `zh-tw`)
+        if let Some(ref r) = reading_norm {
+            for cand_r in reading_key_variants(r).into_iter().flatten() {
+                if let Some(bi) =
+                    self.zh_reading_multilingual
+                        .get(&(trimmed.to_string(), cand_r, target.clone()))
+                {
+                    return Some(bi.clone());
+                }
+            }
+        } else if !self.polyphone_words.contains(trimmed) && target == "zh-tw" {
+            let trad = self.to_traditional_chinese(trimmed);
+            let py = self.chinese_to_pinyin(trimmed);
+            return Some(BilingualInfo {
+                source_word: trimmed.to_string(),
+                translations: vec![trad],
+                ipa: py,
+                pos: String::new(),
+                meaning: String::new(),
+                example: String::new(),
+            });
+        }
+
+        if target == "zh-tw" && !self.polyphone_words.contains(trimmed) {
+            let trad = self.to_traditional_chinese(trimmed);
+            let py = self.chinese_to_pinyin(trimmed);
+            return Some(BilingualInfo {
+                source_word: trimmed.to_string(),
+                translations: vec![trad],
+                ipa: py,
+                pos: String::new(),
+                meaning: String::new(),
+                example: String::new(),
+            });
+        }
+
+        None
+    }
+
+    /// Build a disambiguated cross-language translation query for online/offline NMT and AI LLMs
+    /// so polyphonic characters/words (e.g. `乐` `yue` -> `音乐` vs `le` -> `快乐`, `行` `hang` -> `行业`,
+    /// `觉` `jiao` -> `睡觉`, `同行` `tonghang` -> `同业者`) translate into the exact reading's meaning in ANY language!
+    pub fn disambiguate_zh_query(
+        &self,
+        word: &str,
+        reading_pinyin: Option<&str>,
+    ) -> DisambiguatedQuery {
+        let trimmed = word.trim();
+        let raw_reading = reading_pinyin.unwrap_or("").trim();
+        let reading_norm = Self::normalize_reading_key(raw_reading);
+
+        if !reading_norm.is_empty() {
+            for cand_r in reading_key_variants(&reading_norm).into_iter().flatten() {
+                if let Some(meta) = self.polyphone_meta.get(&(trimmed.to_string(), cand_r.clone())) {
+                    let query_zh = if !meta.semantic_anchor_zh.is_empty() {
+                        meta.semantic_anchor_zh.clone()
+                    } else {
+                        trimmed.to_string()
+                    };
+                    let ai_hint = format!(
+                        " (Mandarin pronunciation: [{}]; sense: {})",
+                        meta.tone_pinyin, meta.meaning_zh
+                    );
+                    return DisambiguatedQuery {
+                        reading_key: cand_r,
+                        nmt_query_text: query_zh,
+                        nmt_query_lang: "zh-CN".to_string(),
+                        ai_reading_hint: ai_hint,
+                        meaning_hint: meta.meaning_zh.clone(),
+                        pos_hint: meta.pos.clone(),
+                    };
+                }
+            }
+
+            // Tier-2 fallback for any rarer CC-CEDICT polyphonic word/char not in `polyphone_meta`:
+            // pivot via its exact reading-specific CC-CEDICT English gloss!
+            if self.polyphone_words.contains(trimmed) {
+                for cand_r in reading_key_variants(&reading_norm).into_iter().flatten() {
+                    if let Some(bi) = self.zh_reading_to_en.get(&(trimmed.to_string(), cand_r.clone())) {
+                        if let Some(first_en) = bi.translations.first() {
+                            let tone = self
+                                .cedict_readings
+                                .get(&(trimmed.to_string(), cand_r.clone()))
+                                .cloned()
+                                .unwrap_or_else(|| cand_r.clone());
+                            let meaning = format!("[{}] {}", tone, bi.translations.join("; "));
+                            let ai_hint = format!(
+                                " (Mandarin pronunciation: [{}]; sense: {})",
+                                tone,
+                                bi.translations.join("; ")
+                            );
+                            return DisambiguatedQuery {
+                                reading_key: cand_r,
+                                nmt_query_text: first_en.clone(),
+                                nmt_query_lang: "en".to_string(),
+                                ai_reading_hint: ai_hint,
+                                meaning_hint: meaning,
+                                pos_hint: bi.pos.clone(),
+                            };
+                        }
+                    }
+                }
+            }
+
+            // Multi-word sentence or normal word with known Pinyin reading: pass reading hint to AI LLMs
+            let spaced_tone = self
+                .cedict_readings
+                .get(&(trimmed.to_string(), reading_norm.clone()))
+                .cloned()
+                .unwrap_or_else(|| raw_reading.to_string());
+            let ai_hint = if !spaced_tone.is_empty() {
+                format!(" (Mandarin Pinyin: [{}])", spaced_tone)
+            } else {
+                String::new()
+            };
+            return DisambiguatedQuery {
+                reading_key: reading_norm,
+                nmt_query_text: trimmed.to_string(),
+                nmt_query_lang: "zh-CN".to_string(),
+                ai_reading_hint: ai_hint,
+                meaning_hint: String::new(),
+                pos_hint: String::new(),
+            };
+        }
+
+        DisambiguatedQuery {
+            reading_key: String::new(),
+            nmt_query_text: trimmed.to_string(),
+            nmt_query_lang: "zh-CN".to_string(),
+            ai_reading_hint: String::new(),
+            meaning_hint: String::new(),
+            pos_hint: String::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_lexicon_internal(
+        lexicon_tsv: &str,
+        modern_lexicon_tsv: Option<&str>,
+        base_chars_tsv: &str,
+        bigrams_tsv: &str,
+        google_pinyin_txt: Option<&str>,
+        cedict_txt: Option<&str>,
+        ext_lexicon_txt: Option<&str>,
+        ext_bigrams_txt: Option<&str>,
+    ) -> Self {
         let mut entries = Vec::new();
         let mut zh_to_en = HashMap::new();
+        let mut zh_reading_to_en: HashMap<(String, String), BilingualInfo> = HashMap::new();
+        let mut zh_reading_multilingual: HashMap<(String, String, String), BilingualInfo> = HashMap::new();
+        let mut polyphone_meta: HashMap<(String, String), PolyphoneSenseMeta> = HashMap::new();
+        let mut polyphone_words: HashSet<String> = HashSet::new();
+        let mut simp_to_trad: HashMap<String, String> = builtin_simp_to_trad_seed();
+        let mut curated_zh_words: HashSet<String> = HashSet::new();
         let mut en_to_zh = HashMap::new();
         let mut zh_to_pinyin: HashMap<String, String> = HashMap::new();
         // (word, toneless_pinyin_joined) -> tone-marked Pinyin from CC-CEDICT (disambiguates polyphones like 说 shuo1 vs shui4!)
@@ -161,11 +502,14 @@ impl StaticLexicon {
         // Pre-warm the 125k offline English IPA map during lexicon load (off the keystroke hot path)
         crate::ipa::warm_up_english_ipa();
 
-        // 0. Parse CC-CEDICT first as base bilingual map + tone-marked Chinese Pinyin index + missing word harvester
+        // 0. Parse CC-CEDICT first as base bilingual map + reading-indexed polyphone senses + tone-marked Chinese Pinyin index
         if let Some(cedict) = cedict_txt {
             parse_cedict_into(
                 cedict,
                 &mut zh_to_en,
+                &mut zh_reading_to_en,
+                &mut polyphone_words,
+                &mut simp_to_trad,
                 &mut en_to_zh,
                 &mut zh_to_pinyin,
                 &mut cedict_readings,
@@ -174,7 +518,12 @@ impl StaticLexicon {
         }
 
         // 0b. Overlay curated idiomatic spoken Chinese -> natural English phrases (highest priority!)
-        parse_idiomatic_phrases_into(IDIOMATIC_PHRASES_TSV, &mut zh_to_en, &mut en_to_zh);
+        parse_idiomatic_phrases_into(
+            IDIOMATIC_PHRASES_TSV,
+            &mut zh_to_en,
+            &mut en_to_zh,
+            &mut curated_zh_words,
+        );
 
         // 0c. Overlay curated high-frequency English core vocabulary (with IPA, POS, Chinese glosses)
         parse_english_core_into(ENGLISH_CORE_TSV, &mut en_to_zh, &mut en_word_freq);
@@ -215,16 +564,22 @@ impl StaticLexicon {
                 let pos = cols.get(5).map(|s| s.trim().to_string()).unwrap_or_default();
                 let meaning = cols.get(6).map(|s| s.trim().to_string()).unwrap_or_default();
                 let example = cols.get(7).map(|s| s.trim().to_string()).unwrap_or_default();
-                Some(BilingualInfo {
+                curated_zh_words.insert(word.clone());
+                let bi = BilingualInfo {
                     source_word: word.clone(),
                     translations,
                     ipa,
                     pos,
                     meaning,
                     example,
-                })
+                };
+                zh_reading_to_en.insert((word.clone(), pinyin_joined.clone()), bi.clone());
+                Some(bi)
             } else {
-                zh_to_en.get(&word).cloned()
+                zh_reading_to_en
+                    .get(&(word.clone(), pinyin_joined.clone()))
+                    .or_else(|| zh_to_en.get(&word))
+                    .cloned()
             };
 
             let id = entries.len() as u32;
@@ -313,7 +668,6 @@ impl StaticLexicon {
                     .entry(word.clone())
                     .and_modify(|f: &mut u32| *f = (*f).max(freq))
                     .or_insert(freq);
-                let bilingual = zh_to_en.get(&word).cloned();
                 entries.push(LexiconEntry {
                     id,
                     word,
@@ -321,7 +675,159 @@ impl StaticLexicon {
                     pinyin_joined,
                     initials,
                     freq,
-                    bilingual,
+                    bilingual: None,
+                });
+            }
+        }
+
+        // 2b. Extended 230k+ calibrated Simplified Chinese lexicon (8,105 standard chars, idioms,
+        //     THUOCL Sogou 11-domain vocabulary, Jieba, phrase-pinyin, & 2020s modernized frequencies)
+        if let Some(ext_txt) = ext_lexicon_txt {
+            for line in ext_txt.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let mut cols = trimmed.split('\t');
+                let Some(word_raw) = cols.next() else { continue };
+                let Some(py_raw) = cols.next() else { continue };
+                let Some(freq_raw) = cols.next() else { continue };
+                let freq: u32 = freq_raw.parse().unwrap_or(140).max(10);
+                let syls: Vec<String> = py_raw
+                    .split('\'')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                if syls.is_empty() {
+                    continue;
+                }
+                let pinyin_joined = syls.concat();
+                if !pinyin_joined.is_ascii() {
+                    continue;
+                }
+                let word = word_raw.to_string();
+                let key = (word.clone(), pinyin_joined.clone());
+                if let Some(&existing_idx) = entry_index_by_key.get(&key) {
+                    if freq > entries[existing_idx].freq {
+                        entries[existing_idx].freq = freq;
+                    }
+                    word_freq
+                        .entry(word)
+                        .and_modify(|f: &mut u32| *f = (*f).max(freq))
+                        .or_insert(freq);
+                    continue;
+                }
+                seen_word_pinyin.insert(key.clone());
+                let initials: String = syls.iter().filter_map(|s| s.chars().next()).collect();
+                let id = entries.len() as u32;
+                entry_index_by_key.insert(key, entries.len());
+                word_freq
+                    .entry(word.clone())
+                    .and_modify(|f: &mut u32| *f = (*f).max(freq))
+                    .or_insert(freq);
+                entries.push(LexiconEntry {
+                    id,
+                    word,
+                    pinyin_syllables: syls,
+                    pinyin_joined,
+                    initials,
+                    freq,
+                    bilingual: None,
+                });
+            }
+        }
+
+        // 2c. Curated Modern 2020s CS/AI/Internet/Everyday overlay (`modern_lexicon.tsv`):
+        //     Applied AFTER Google 2012 & `zh_lexicon_ext` with `.max(freq)` so modern 2020s colloquial/tech
+        //     terms (e.g. `笑死` vs archaic `小厮`, `二维码`, `朋友圈`, `性价比`, `大模型`, `跟手`, `不跟手`)
+        //     are NEVER downgraded back to 2012 frequencies!
+        if let Some(modern_txt) = modern_lexicon_tsv {
+            for line in modern_txt.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = trimmed.split('\t').collect();
+                if cols.len() < 3 {
+                    continue;
+                }
+                let word = cols[0].trim().to_string();
+                let pinyin_raw = cols[1].trim().to_ascii_lowercase();
+                let freq: u32 = cols[2].trim().parse::<u32>().unwrap_or(5000).saturating_mul(10);
+                let pinyin_syllables: Vec<String> = pinyin_raw
+                    .split('\'')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                if pinyin_syllables.is_empty() {
+                    continue;
+                }
+                let pinyin_joined = pinyin_syllables.concat();
+                let initials: String = pinyin_syllables
+                    .iter()
+                    .filter_map(|s| s.chars().next())
+                    .collect();
+
+                if cols.len() >= 4 && !cols[3].trim().is_empty() {
+                    let translations: Vec<String> = cols[3]
+                        .split('|')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let ipa = cols.get(4).map(|s| s.trim().to_string()).unwrap_or_default();
+                    let pos = cols.get(5).map(|s| s.trim().to_string()).unwrap_or_default();
+                    let meaning = cols.get(6).map(|s| s.trim().to_string()).unwrap_or_default();
+                    let example = cols.get(7).map(|s| s.trim().to_string()).unwrap_or_default();
+                    let bi = BilingualInfo {
+                        source_word: word.clone(),
+                        translations,
+                        ipa,
+                        pos,
+                        meaning,
+                        example,
+                    };
+                    curated_zh_words.insert(word.clone());
+                    zh_reading_to_en.insert((word.clone(), pinyin_joined.clone()), bi.clone());
+                    zh_to_en.entry(word.clone()).or_insert_with(|| bi.clone());
+                    for tr in &bi.translations {
+                        let key = tr.to_ascii_lowercase();
+                        en_to_zh.entry(key).or_insert_with(|| BilingualInfo {
+                            source_word: tr.clone(),
+                            translations: vec![word.clone()],
+                            ipa: String::new(),
+                            pos: bi.pos.clone(),
+                            meaning: String::new(),
+                            example: String::new(),
+                        });
+                    }
+                }
+
+                let key = (word.clone(), pinyin_joined.clone());
+                if let Some(&existing_idx) = entry_index_by_key.get(&key) {
+                    if freq > entries[existing_idx].freq {
+                        entries[existing_idx].freq = freq;
+                    }
+                    word_freq
+                        .entry(word)
+                        .and_modify(|f: &mut u32| *f = (*f).max(freq))
+                        .or_insert(freq);
+                    continue;
+                }
+                seen_word_pinyin.insert(key.clone());
+                let id = entries.len() as u32;
+                entry_index_by_key.insert(key, entries.len());
+                word_freq
+                    .entry(word.clone())
+                    .and_modify(|f: &mut u32| *f = (*f).max(freq))
+                    .or_insert(freq);
+                entries.push(LexiconEntry {
+                    id,
+                    word,
+                    pinyin_syllables,
+                    pinyin_joined,
+                    initials,
+                    freq,
+                    bilingual: None,
                 });
             }
         }
@@ -356,11 +862,11 @@ impl StaticLexicon {
                     82000u32.saturating_sub((rank as u32) * 2600).max(12000)
                 };
                 let id = entries.len() as u32;
+                entry_index_by_key.insert((word.clone(), syl.clone()), entries.len());
                 word_freq
                     .entry(word.clone())
                     .and_modify(|f: &mut u32| *f = (*f).max(freq))
                     .or_insert(freq);
-                let bilingual = zh_to_en.get(&word).cloned();
                 entries.push(LexiconEntry {
                     id,
                     word,
@@ -368,7 +874,7 @@ impl StaticLexicon {
                     pinyin_joined: syl.clone(),
                     initials: initial.clone(),
                     freq,
-                    bilingual,
+                    bilingual: None,
                 });
             }
         }
@@ -390,11 +896,11 @@ impl StaticLexicon {
             };
             let initials: String = syls.iter().filter_map(|s| s.chars().next()).collect();
             let id = entries.len() as u32;
+            entry_index_by_key.insert((word.clone(), pinyin_joined.clone()), entries.len());
             word_freq
                 .entry(word.clone())
                 .and_modify(|f: &mut u32| *f = (*f).max(freq))
                 .or_insert(freq);
-            let bilingual = zh_to_en.get(&word).cloned();
             entries.push(LexiconEntry {
                 id,
                 word,
@@ -402,7 +908,60 @@ impl StaticLexicon {
                 pinyin_joined,
                 initials,
                 freq,
-                bilingual,
+                bilingual: None,
+            });
+        }
+
+        // 4b. Authoritative Polyphone Disambiguation & Multilingual Sense Overlay (`data/polyphone_readings.tsv`):
+        //     Populates reading-specific English + 7 foreign-language senses, semantic NMT anchors, tone-marked readings,
+        //     and ensures every curated polyphone reading (`乐 yue`, `行 hang`, `觉 jiao`, `奇 ji`, `同行 tonghang/tongxing`, etc.)
+        //     is present as a typeable Tier-2 `LexiconEntry` ahead of archaic GBK tail characters without displacing primary readings!
+        let polyphone_lexicon_seeds = parse_polyphone_readings_into(
+            POLYPHONE_READINGS_TSV,
+            &mut zh_reading_to_en,
+            &mut zh_reading_multilingual,
+            &mut polyphone_meta,
+            &mut polyphone_words,
+            &mut cedict_readings,
+        );
+        for (word, syls, seed_freq) in polyphone_lexicon_seeds {
+            let pinyin_joined = syls.concat();
+            let effective_floor = if has_google {
+                if syls.len() >= 2 {
+                    420
+                } else {
+                    320
+                }
+            } else {
+                seed_freq
+            };
+            let key = (word.clone(), pinyin_joined.clone());
+            if let Some(&existing_idx) = entry_index_by_key.get(&key) {
+                if entries[existing_idx].freq < effective_floor {
+                    entries[existing_idx].freq = effective_floor;
+                    word_freq
+                        .entry(word)
+                        .and_modify(|f: &mut u32| *f = (*f).max(effective_floor))
+                        .or_insert(effective_floor);
+                }
+                continue;
+            }
+            seen_word_pinyin.insert(key.clone());
+            let initials: String = syls.iter().filter_map(|s| s.chars().next()).collect();
+            let id = entries.len() as u32;
+            entry_index_by_key.insert(key, entries.len());
+            word_freq
+                .entry(word.clone())
+                .and_modify(|f: &mut u32| *f = (*f).max(effective_floor))
+                .or_insert(effective_floor);
+            entries.push(LexiconEntry {
+                id,
+                word,
+                pinyin_syllables: syls,
+                pinyin_joined,
+                initials,
+                freq: effective_floor,
+                bilingual: None,
             });
         }
 
@@ -411,10 +970,55 @@ impl StaticLexicon {
         let mut sorted_ids: Vec<usize> = (0..entries.len()).collect();
         sorted_ids.sort_by(|&a, &b| entries[b].freq.cmp(&entries[a].freq));
 
-        let pinyin_pairs: Vec<(&str, u32)> = sorted_ids
-            .iter()
-            .map(|&idx| (entries[idx].pinyin_joined.as_str(), entries[idx].id))
-            .collect();
+        // Build QWERTY `ü`-via-`u` aliases (`nv -> nu`, `lv -> lu`, `nue <-> nve`, `lue <-> lve`)
+        // so standard keyboard typing like `nuhai` -> `女孩`, `nuren` -> `女人`, `nupengyou` -> `女朋友`,
+        // `luse` -> `绿色`, `luyou` -> `旅游`, `falu`/`falv` -> `法律`, `gonglue`/`gonglve` -> `攻略` hits in O(1)!
+        let mut qwerty_u_aliases: Vec<(String, u32)> = Vec::new();
+        for &idx in &sorted_ids {
+            let e = &entries[idx];
+            if e.pinyin_syllables
+                .iter()
+                .any(|s| matches!(s.as_str(), "nv" | "lv" | "nue" | "lue" | "nve" | "lve"))
+            {
+                let u_alias: String = e
+                    .pinyin_syllables
+                    .iter()
+                    .map(|s| match s.as_str() {
+                        "nv" => "nu",
+                        "lv" => "lu",
+                        "nve" => "nue",
+                        "lve" => "lue",
+                        other => other,
+                    })
+                    .collect();
+                if u_alias != e.pinyin_joined {
+                    // For single chars, only alias reasonably common `ü` characters (`freq >= 100`, e.g. 女/绿/旅/律/率/虑/驴/铝/滤/履)
+                    if e.pinyin_syllables.len() >= 2 || e.freq >= 100 {
+                        qwerty_u_aliases.push((u_alias, e.id));
+                    }
+                }
+                let v_alias: String = e
+                    .pinyin_syllables
+                    .iter()
+                    .map(|s| match s.as_str() {
+                        "nue" => "nve",
+                        "lue" => "lve",
+                        other => other,
+                    })
+                    .collect();
+                if v_alias != e.pinyin_joined {
+                    qwerty_u_aliases.push((v_alias, e.id));
+                }
+            }
+        }
+
+        let mut pinyin_pairs: Vec<(&str, u32)> = Vec::with_capacity(sorted_ids.len() + qwerty_u_aliases.len());
+        for &idx in &sorted_ids {
+            pinyin_pairs.push((entries[idx].pinyin_joined.as_str(), entries[idx].id));
+        }
+        for (alias, id) in &qwerty_u_aliases {
+            pinyin_pairs.push((alias.as_str(), *id));
+        }
         let pinyin_dat = DoubleArrayTrie::build(pinyin_pairs);
 
         let mut initial_pairs: Vec<(String, u32)> = Vec::new();
@@ -466,28 +1070,81 @@ impl StaticLexicon {
             english_sorted.iter().map(|(k, f)| (k.as_str(), *f)),
         );
 
-        // Parse Bigrams
-        let mut bigrams = HashMap::new();
+        // Build compact interned word -> u32 ID table & packed u64 statistical Bigram Language Model
+        // (Zero heap allocations during Viterbi decoding; ~10x smaller memory footprint than `(String, String)` keys!)
+        let mut word_to_id: HashMap<String, u32> = HashMap::with_capacity(word_freq.len() + 1024);
+        for w in word_freq.keys() {
+            let next_id = word_to_id.len() as u32;
+            word_to_id.insert(w.clone(), next_id);
+        }
+        let mut packed_bigrams: HashMap<u64, f32> = HashMap::with_capacity(
+            if ext_bigrams_txt.is_some() { 96_000 } else { 2_048 }
+        );
+        let mut insert_bigram = |prev: &str, next: &str, weight: f32, overwrite: bool| {
+            if prev.is_empty() || next.is_empty() {
+                return;
+            }
+            let pid = if let Some(&id) = word_to_id.get(prev) {
+                id
+            } else {
+                let id = word_to_id.len() as u32;
+                word_to_id.insert(prev.to_string(), id);
+                id
+            };
+            let nid = if let Some(&id) = word_to_id.get(next) {
+                id
+            } else {
+                let id = word_to_id.len() as u32;
+                word_to_id.insert(next.to_string(), id);
+                id
+            };
+            let key = ((pid as u64) << 32) | (nid as u64);
+            if overwrite {
+                packed_bigrams
+                    .entry(key)
+                    .and_modify(|w| *w = (*w).max(weight))
+                    .or_insert(weight);
+            } else {
+                packed_bigrams.entry(key).or_insert(weight);
+            }
+        };
+
+        // 1. Curated core bigrams (highest priority)
         for line in bigrams_tsv.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let cols: Vec<&str> = trimmed.split('\t').collect();
-            if cols.len() >= 3 {
-                let prev = cols[0].trim().to_string();
-                let next = cols[1].trim().to_string();
-                let weight: f64 = cols[2].trim().parse().unwrap_or(5.0);
-                bigrams.insert((prev, next), weight);
+            let mut cols = trimmed.split('\t');
+            let (Some(prev), Some(next), Some(w_raw)) = (cols.next(), cols.next(), cols.next()) else {
+                continue;
+            };
+            let weight: f32 = w_raw.trim().parse().unwrap_or(5.0);
+            insert_bigram(prev.trim(), next.trim(), weight, true);
+        }
+
+        // 2. 80,000+ corpus-mined statistical Chinese bigrams (`data/zh_bigrams.tsv.gz`)
+        if let Some(bg_txt) = ext_bigrams_txt {
+            for line in bg_txt.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let mut cols = trimmed.split('\t');
+                let (Some(prev), Some(next), Some(w_raw)) = (cols.next(), cols.next(), cols.next()) else {
+                    continue;
+                };
+                if let Ok(weight) = w_raw.trim().parse::<f32>() {
+                    insert_bigram(prev.trim(), next.trim(), weight, true);
+                }
             }
         }
 
-        // Mine statistical word-to-word bigrams from 3-char & 4-char Google 65k phrases
-        // so the Viterbi decoder has thousands of real Chinese collocations with zero extra downloads.
+        // 3. Supplement with phrase-internal collocations mined from 3-char & 4-char high-frequency phrases
         if entries.len() > 1_000 {
-            let mut derived_counts: HashMap<(String, String), u64> = HashMap::new();
+            let mut derived_counts: HashMap<u64, u64> = HashMap::new();
             for e in &entries {
-                if e.freq < 200 {
+                if e.freq < 350 {
                     continue;
                 }
                 let chars: Vec<char> = e.word.chars().collect();
@@ -495,50 +1152,59 @@ impl StaticLexicon {
                     3 => {
                         let a: String = chars[..1].iter().collect();
                         let bc: String = chars[1..].iter().collect();
-                        if word_freq.contains_key(&a) && word_freq.contains_key(&bc) {
-                            *derived_counts.entry((a, bc)).or_insert(0) += e.freq as u64;
+                        if let (Some(&pid), Some(&nid)) = (word_to_id.get(&a), word_to_id.get(&bc)) {
+                            *derived_counts.entry(((pid as u64) << 32) | (nid as u64)).or_insert(0) += e.freq as u64;
                         }
                         let ab: String = chars[..2].iter().collect();
                         let c: String = chars[2..].iter().collect();
-                        if word_freq.contains_key(&ab) && word_freq.contains_key(&c) {
-                            *derived_counts.entry((ab, c)).or_insert(0) += e.freq as u64;
+                        if let (Some(&pid), Some(&nid)) = (word_to_id.get(&ab), word_to_id.get(&c)) {
+                            *derived_counts.entry(((pid as u64) << 32) | (nid as u64)).or_insert(0) += e.freq as u64;
                         }
                     }
                     4 => {
                         let ab: String = chars[..2].iter().collect();
                         let cd: String = chars[2..].iter().collect();
-                        if word_freq.contains_key(&ab) && word_freq.contains_key(&cd) {
-                            *derived_counts.entry((ab, cd)).or_insert(0) += e.freq as u64;
+                        if let (Some(&pid), Some(&nid)) = (word_to_id.get(&ab), word_to_id.get(&cd)) {
+                            *derived_counts.entry(((pid as u64) << 32) | (nid as u64)).or_insert(0) += e.freq as u64;
                         }
                     }
                     _ => {}
                 }
             }
-            let mut derived_vec: Vec<((String, String), u64)> =
-                derived_counts.into_iter().collect();
-            derived_vec.sort_by(|a, b| b.1.cmp(&a.1));
-            for (pair, sum_freq) in derived_vec.into_iter().take(15_000) {
-                let weight = ((sum_freq as f64).ln() * 0.42).clamp(1.2, 5.5);
-                bigrams.entry(pair).or_insert(weight);
+            let mut derived_vec: Vec<(u64, u64)> = derived_counts.into_iter().collect();
+            derived_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+            for (key, sum_freq) in derived_vec.into_iter().take(18_000) {
+                let weight = (((sum_freq as f64).ln() * 0.42).clamp(1.2, 5.5)) as f32;
+                packed_bigrams.entry(key).or_insert(weight);
             }
         }
 
-        // Disambiguate single-character & common polyphones (e.g. 说 shuo1 vs shui4, 行 xing2 vs hang2)
-        // using Google 65k's highest-frequency reading matched against CC-CEDICT's tone-marked table!
-        // Never overwrite CC-CEDICT multi-char tone-marked words with toneless Google entries.
-        let mut resolved_best_char: HashSet<String> = HashSet::new();
+        // Disambiguate single-character & multi-char polyphones (e.g. 说 shuo1 vs shui4, 行 xing2 vs hang2,
+        // 重 zhong4 vs chong2, 觉 jue2 vs jiao4, 便宜 pian2 yi5 vs bian4 yi2) using highest-frequency corpus reading!
+        let mut resolved_best_word: HashSet<String> = HashSet::new();
         for &idx in &sorted_ids {
             let e = &entries[idx];
             if e.pinyin_syllables.is_empty() {
                 continue;
             }
-            if e.word.chars().count() == 1 && resolved_best_char.insert(e.word.clone()) {
-                if let Some(tone_py) = cedict_readings.get(&(e.word.clone(), e.pinyin_joined.clone())) {
-                    zh_to_pinyin.insert(e.word.clone(), tone_py.clone());
-                } else {
-                    zh_to_pinyin
-                        .entry(e.word.clone())
-                        .or_insert_with(|| e.pinyin_syllables.join(" "));
+            if resolved_best_word.insert(e.word.clone()) {
+                if !curated_zh_words.contains(&e.word) {
+                    if let Some(best_bi) = zh_reading_to_en.get(&(e.word.clone(), e.pinyin_joined.clone())) {
+                        zh_to_en.insert(e.word.clone(), best_bi.clone());
+                    }
+                }
+                if e.word.chars().count() == 1 {
+                    if let Some(tone_py) = cedict_readings.get(&(e.word.clone(), e.pinyin_joined.clone())) {
+                        zh_to_pinyin.insert(e.word.clone(), tone_py.clone());
+                    } else {
+                        zh_to_pinyin
+                            .entry(e.word.clone())
+                            .or_insert_with(|| e.pinyin_syllables.join(" "));
+                    }
+                } else if e.word.chars().count() <= 4 && !zh_to_pinyin.contains_key(&e.word) {
+                    if let Some(tone_py) = cedict_readings.get(&(e.word.clone(), e.pinyin_joined.clone())) {
+                        zh_to_pinyin.insert(e.word.clone(), tone_py.clone());
+                    }
                 }
             }
         }
@@ -552,10 +1218,17 @@ impl StaticLexicon {
             initial_dat,
             english_dat,
             zh_to_en,
+            zh_reading_to_en,
+            zh_reading_multilingual,
+            polyphone_meta,
+            polyphone_words,
+            cedict_readings,
+            simp_to_trad,
             en_to_zh,
             zh_to_pinyin: Arc::new(zh_to_pinyin),
             en_word_freq,
-            bigrams,
+            word_to_id,
+            packed_bigrams,
             word_freq,
             log_total_freq,
         }
@@ -600,6 +1273,13 @@ pub fn chinese_to_pinyin_from_map(map: &HashMap<String, String>, text: &str) -> 
     }
 
     parts.join(" ")
+}
+
+fn decompress_gz_bytes(bytes: &[u8]) -> Option<String> {
+    let mut gz = GzDecoder::new(bytes);
+    let mut out = String::new();
+    gz.read_to_string(&mut out).ok()?;
+    Some(out)
 }
 
 fn read_text_or_gz(path: &Path) -> Option<String> {
@@ -688,15 +1368,21 @@ fn parse_cedict_toneless_syllables(raw_pinyin: &str, expected_chars: usize) -> O
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_cedict_into(
     content: &str,
     zh_to_en: &mut HashMap<String, BilingualInfo>,
+    zh_reading_to_en: &mut HashMap<(String, String), BilingualInfo>,
+    polyphone_words: &mut HashSet<String>,
+    simp_to_trad: &mut HashMap<String, String>,
     en_to_zh: &mut HashMap<String, BilingualInfo>,
     zh_to_pinyin: &mut HashMap<String, String>,
     cedict_readings: &mut HashMap<(String, String), String>,
     cedict_pinyin_entries: &mut Vec<(String, Vec<String>)>,
 ) {
     let mut proper_only_keys: HashSet<String> = HashSet::new();
+    let mut proper_only_reading_keys: HashSet<(String, String)> = HashSet::new();
+    let mut readings_per_word: HashMap<String, HashSet<String>> = HashMap::new();
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -714,7 +1400,8 @@ fn parse_cedict_into(
         let mut head_parts = head.split_whitespace();
         let Some(trad) = head_parts.next() else { continue };
         let Some(simp) = head_parts.next() else { continue };
-        if simp.is_empty() || simp.chars().count() > 8 {
+        let simp_char_count = simp.chars().count();
+        if simp.is_empty() || simp_char_count > 8 {
             continue;
         }
 
@@ -728,26 +1415,35 @@ fn parse_cedict_into(
             .next()
             .map(|c| c.is_ascii_uppercase())
             .unwrap_or(false);
-        if !raw_pinyin.is_empty() && simp.chars().count() <= 4 && !is_surname_only {
+
+        let toneless_joined: String = raw_pinyin
+            .to_ascii_lowercase()
+            .replace("lu:e", "lue")
+            .replace("nu:e", "nue")
+            .replace("u:", "v")
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .collect();
+
+        if !is_surname_only && !is_capitalized_proper && trad != simp && simp_char_count <= 5 {
+            // Prefer keeping core 1-to-1 or first common Traditional form
+            simp_to_trad
+                .entry(simp.to_string())
+                .or_insert_with(|| trad.to_string());
+        }
+
+        if !raw_pinyin.is_empty() && simp_char_count <= 5 && !is_surname_only {
             let tone_marked = numbered_pinyin_to_tone_marks(raw_pinyin);
             if !tone_marked.is_empty() {
                 if !is_capitalized_proper {
-                    if simp.chars().count() == 1 {
-                        let toneless: String = raw_pinyin
-                            .to_ascii_lowercase()
-                            .replace("u:", "v")
-                            .chars()
-                            .filter(|c| c.is_ascii_alphabetic())
-                            .collect();
-                        if !toneless.is_empty() {
+                    if !toneless_joined.is_empty() {
+                        cedict_readings
+                            .entry((simp.to_string(), toneless_joined.clone()))
+                            .or_insert_with(|| tone_marked.clone());
+                        if trad != simp {
                             cedict_readings
-                                .entry((simp.to_string(), toneless.clone()))
+                                .entry((trad.to_string(), toneless_joined.clone()))
                                 .or_insert_with(|| tone_marked.clone());
-                            if trad != simp {
-                                cedict_readings
-                                    .entry((trad.to_string(), toneless))
-                                    .or_insert_with(|| tone_marked.clone());
-                            }
                         }
                     }
                     zh_to_pinyin.entry(simp.to_string()).or_insert_with(|| tone_marked.clone());
@@ -760,7 +1456,6 @@ fn parse_cedict_into(
             }
         }
         // Harvest clean common Simplified Chinese words & characters (1..=5 CJK chars) into Pinyin lexicon
-        let simp_char_count = simp.chars().count();
         if !is_surname_only
             && !is_capitalized_proper
             && (1..=5).contains(&simp_char_count)
@@ -809,6 +1504,31 @@ fn parse_cedict_into(
             meaning,
             example: String::new(),
         };
+
+        // Index reading-specific `(simp, toneless_joined)` sense (merging distinct tones under same toneless Pinyin!)
+        if !toneless_joined.is_empty() && !is_surname_only {
+            let r_key = (simp.to_string(), toneless_joined.clone());
+            if is_capitalized_proper {
+                if !zh_reading_to_en.contains_key(&r_key) {
+                    zh_reading_to_en.insert(r_key.clone(), bi.clone());
+                    proper_only_reading_keys.insert(r_key);
+                }
+            } else if proper_only_reading_keys.remove(&r_key) {
+                zh_reading_to_en.insert(r_key, bi.clone());
+            } else if let Some(existing_bi) = zh_reading_to_en.get_mut(&r_key) {
+                merge_bilingual_translations(existing_bi, &translations, 5);
+            } else {
+                zh_reading_to_en.insert(r_key, bi.clone());
+            }
+            if !is_capitalized_proper {
+                let set = readings_per_word.entry(simp.to_string()).or_default();
+                set.insert(toneless_joined.clone());
+                if set.len() >= 2 {
+                    polyphone_words.insert(simp.to_string());
+                }
+            }
+        }
+
         if is_capitalized_proper {
             if !zh_to_en.contains_key(simp) {
                 zh_to_en.insert(simp.to_string(), bi.clone());
@@ -836,6 +1556,230 @@ fn parse_cedict_into(
     }
 }
 
+fn merge_bilingual_translations(existing: &mut BilingualInfo, extra: &[String], cap: usize) {
+    for tr in extra {
+        if existing.translations.len() >= cap {
+            break;
+        }
+        if !existing
+            .translations
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(tr))
+        {
+            existing.translations.push(tr.clone());
+        }
+    }
+    existing.meaning = existing.translations.join("; ");
+}
+
+/// Generate `[Some(primary), Option<u_v_alias>]` so both `lv`/`lu`, `nv`/`nu`, `lue`/`lve`, and `nue`/`nve`
+/// hit reading-indexed polyphone dictionaries seamlessly.
+fn reading_key_variants(reading_norm: &str) -> [Option<String>; 2] {
+    let primary = reading_norm.to_string();
+    let alt = if reading_norm == "lu" {
+        Some("lv".to_string())
+    } else if reading_norm == "lv" {
+        Some("lu".to_string())
+    } else if reading_norm == "nu" {
+        Some("nv".to_string())
+    } else if reading_norm == "nv" {
+        Some("nu".to_string())
+    } else if reading_norm.contains("lve") || reading_norm.contains("nve") {
+        Some(reading_norm.replace("lve", "lue").replace("nve", "nue"))
+    } else if reading_norm.contains("lue") || reading_norm.contains("nue") {
+        Some(reading_norm.replace("lue", "lve").replace("nue", "nve"))
+    } else {
+        None
+    };
+    [Some(primary), alt]
+}
+
+fn split_joined_toneless_into_syllables(toneless: &str, expected_chars: usize) -> Vec<String> {
+    if expected_chars <= 1 {
+        return vec![toneless.to_string()];
+    }
+    for path in crate::pinyin::segment_pinyin(toneless, 6) {
+        if path.len() == expected_chars && path.iter().all(|s| crate::pinyin::is_valid_syllable(s)) {
+            return path;
+        }
+    }
+    vec![toneless.to_string()]
+}
+
+fn parse_polyphone_readings_into(
+    tsv: &str,
+    zh_reading_to_en: &mut HashMap<(String, String), BilingualInfo>,
+    zh_reading_multilingual: &mut HashMap<(String, String, String), BilingualInfo>,
+    polyphone_meta: &mut HashMap<(String, String), PolyphoneSenseMeta>,
+    polyphone_words: &mut HashSet<String>,
+    cedict_readings: &mut HashMap<(String, String), String>,
+) -> Vec<(String, Vec<String>, u32)> {
+    let mut seeds: Vec<(String, Vec<String>, u32)> = Vec::new();
+    let mut per_word_readings: HashMap<String, HashSet<String>> = HashMap::new();
+
+    for line in tsv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() < 8 {
+            continue;
+        }
+        let word = cols[0].trim().to_string();
+        let toneless = StaticLexicon::normalize_reading_key(cols[1]);
+        let tone_pinyin = cols[2].trim().to_string();
+        let semantic_anchor_zh = cols[3].trim().to_string();
+        let en_translations: Vec<String> = cols[4]
+            .split('|')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let en_ipa = cols[5].trim().to_string();
+        let pos = cols[6].trim().to_string();
+        let meaning_zh = cols[7].trim().to_string();
+        if word.is_empty() || toneless.is_empty() || en_translations.is_empty() {
+            continue;
+        }
+
+        let rset = per_word_readings.entry(word.clone()).or_default();
+        rset.insert(toneless.clone());
+        if rset.len() >= 2 {
+            polyphone_words.insert(word.clone());
+        }
+
+        if !tone_pinyin.is_empty() {
+            cedict_readings.insert((word.clone(), toneless.clone()), tone_pinyin.clone());
+        }
+
+        let en_bi = BilingualInfo {
+            source_word: word.clone(),
+            translations: en_translations,
+            ipa: en_ipa,
+            pos: pos.clone(),
+            meaning: meaning_zh.clone(),
+            example: String::new(),
+        };
+        zh_reading_to_en.insert((word.clone(), toneless.clone()), en_bi);
+
+        polyphone_meta.insert(
+            (word.clone(), toneless.clone()),
+            PolyphoneSenseMeta {
+                word: word.clone(),
+                toneless_pinyin: toneless.clone(),
+                tone_pinyin: tone_pinyin.clone(),
+                semantic_anchor_zh,
+                pos: pos.clone(),
+                meaning_zh: meaning_zh.clone(),
+            },
+        );
+
+        // Optional column 8 (9th column): `;`-separated `<lang>:<t1>|<t2>[~<phonetic>]`
+        if let Some(multi_raw) = cols.get(8) {
+            for item in multi_raw.split(';') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let Some((lang_raw, rhs)) = item.split_once(':') else {
+                    continue;
+                };
+                let lang = StaticLexicon::normalize_target_lang(lang_raw);
+                let (trans_part, phonetic_part) = match rhs.split_once('~') {
+                    Some((tp, pp)) => (tp.trim(), pp.trim().to_string()),
+                    None => (rhs.trim(), String::new()),
+                };
+                let trans_list: Vec<String> = trans_part
+                    .split('|')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !lang.is_empty() && !trans_list.is_empty() {
+                    zh_reading_multilingual.insert(
+                        (word.clone(), toneless.clone(), lang),
+                        BilingualInfo {
+                            source_word: word.clone(),
+                            translations: trans_list,
+                            ipa: phonetic_part,
+                            pos: pos.clone(),
+                            meaning: meaning_zh.clone(),
+                            example: String::new(),
+                        },
+                    );
+                }
+            }
+        }
+
+        let char_cnt = word.chars().count();
+        let syls = split_joined_toneless_into_syllables(&toneless, char_cnt);
+        if syls.len() == char_cnt {
+            let seed_freq = if char_cnt >= 2 { 18_000 } else { 14_000 };
+            seeds.push((word, syls, seed_freq));
+        }
+    }
+    seeds
+}
+
+fn builtin_simp_to_trad_seed() -> HashMap<String, String> {
+    [
+        ("什么", "什麼"),
+        ("说什么", "說什麼"),
+        ("我能说什么", "我能說什麼"),
+        ("学习", "學習"),
+        ("音乐", "音樂"),
+        ("快乐", "快樂"),
+        ("开心", "開心"),
+        ("输入法", "輸入法"),
+        ("输入", "輸入"),
+        ("语言", "語言"),
+        ("翻译", "翻譯"),
+        ("词典", "詞典"),
+        ("单词", "單詞"),
+        ("生词", "生詞"),
+        ("生词本", "生詞本"),
+        ("谢谢", "謝謝"),
+        ("再见", "再見"),
+        ("天气", "天氣"),
+        ("时间", "時間"),
+        ("问题", "問題"),
+        ("解决", "解決"),
+        ("计划", "計劃"),
+        ("开始", "開始"),
+        ("系统", "系統"),
+        ("软件", "軟件"),
+        ("开发", "開發"),
+        ("程序员", "程序員"),
+        ("设计", "設計"),
+        ("架构", "架構"),
+        ("主题", "主題"),
+        ("设置", "設置"),
+        ("候选词", "候選詞"),
+        ("键盘", "鍵盤"),
+        ("苹果", "蘋果"),
+        ("电脑", "電腦"),
+        ("网络", "網絡"),
+        ("离线", "離線"),
+        ("隐私", "隱私"),
+        ("中国", "中國"),
+        ("英语", "英語"),
+        ("简体", "簡體"),
+        ("繁体", "繁體"),
+        ("说", "說"),
+        ("学", "學"),
+        ("乐", "樂"),
+        ("长", "長"),
+        ("还", "還"),
+        ("觉", "覺"),
+        ("传", "傳"),
+        ("调", "調"),
+        ("弹", "彈"),
+        ("发", "發"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
 fn clean_cedict_gloss(raw: &str) -> String {
     let s = raw.trim();
     // Strip dictionary-style "to " prefix on short 1-2 word verb glosses (e.g. "to delete" -> "delete")
@@ -852,6 +1796,7 @@ fn parse_idiomatic_phrases_into(
     tsv: &str,
     zh_to_en: &mut HashMap<String, BilingualInfo>,
     en_to_zh: &mut HashMap<String, BilingualInfo>,
+    curated_zh_words: &mut HashSet<String>,
 ) {
     for line in tsv.lines() {
         let trimmed = line.trim();
@@ -883,6 +1828,7 @@ fn parse_idiomatic_phrases_into(
             meaning,
             example,
         };
+        curated_zh_words.insert(word.clone());
         zh_to_en.insert(word.clone(), bi.clone());
         for en_tr in &translations {
             let key = en_tr.to_ascii_lowercase();

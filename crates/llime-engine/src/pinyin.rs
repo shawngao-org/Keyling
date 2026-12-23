@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 /// Per-rule toggleable fuzzy Pinyin configuration.
@@ -105,6 +105,25 @@ pub fn is_syllable_prefix(s: &str) -> bool {
     syllable_prefixes().contains(s)
 }
 
+/// O(1) precomputed lookup table mapping any 1..=6 letter Pinyin prefix (e.g. `"g"`, `"zh"`, `"zho"`, `"d"`)
+/// to all valid complete Mandarin syllables starting with that prefix (including `z->zh*`, `c->ch*`, `s->sh*`
+/// automatically because `"zh..."` starts with `"z"`!).
+pub fn syllables_starting_with(prefix: &str) -> &'static [&'static str] {
+    static MAP: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let mut m: HashMap<&'static str, Vec<&'static str>> = HashMap::with_capacity(640);
+        let mut all_syls: Vec<&'static str> = valid_syllables().iter().copied().collect();
+        all_syls.sort_unstable();
+        for syl in all_syls {
+            for len in 1..=syl.len() {
+                m.entry(&syl[..len]).or_default().push(syl);
+            }
+        }
+        m
+    });
+    map.get(prefix).map(|v| v.as_slice()).unwrap_or(&[])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyllableSpan {
     pub start: usize,
@@ -175,12 +194,12 @@ fn segment_continuous(s: &str, max_paths: usize) -> Vec<Vec<String>> {
         for len in (1..=max_len).rev() {
             let slice = &s[i..i + len];
             if syllables.contains(slice) {
-                // Full syllable gets higher score (lower cost); slightly penalize unseparated
-                // mid-word vowel-initial syllables (`a`/`e`/`o`) so `qu na` beats `qun a`!
-                let mid_vowel_pen = if i > 0
-                    && matches!(slice.as_bytes()[0], b'a' | b'e' | b'o')
-                {
-                    3
+                // Penalize bare 1-letter mid-word vowel splits (`a`/`e`/`o`) strongly so `qu na` beats `qun a`,
+                // while keeping multi-letter vowel-initial syllables (`an`/`ang`/`ai`/`ao`/`en`/`er`/`ou`) competitive
+                // so ambiguous boundaries like `fang'an` (方案), `ping'an` (平安), `dang'an` (档案), `jin'e` (金额),
+                // and `qin'ai` (亲爱) are always explored alongside `fan'gan` / `pin'gan` / `dan'gan`!
+                let mid_vowel_pen = if i > 0 && matches!(slice.as_bytes()[0], b'a' | b'e' | b'o') {
+                    if len == 1 { 4 } else { 1 }
                 } else {
                     0
                 };

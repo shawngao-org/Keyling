@@ -226,8 +226,8 @@ fn combine_initial_final(initial: &str, fin: &str) -> String {
             return format!("{}ue", initial);
         }
     }
-    if matches!(initial, "l" | "n") && fin == "ue" {
-        // Both `lue`/`lve` exist in valid_syllables; standardize to `lue`/`nue` matching Google 65k
+    if matches!(initial, "l" | "n") && matches!(fin, "ue" | "ve") {
+        // Both `lue`/`lve` exist in valid_syllables; standardize to `lue`/`nue` (lexicon indexes both aliases)
         return format!("{}ue", initial);
     }
     format!("{}{}", initial, fin)
@@ -235,8 +235,8 @@ fn combine_initial_final(initial: &str, fin: &str) -> String {
 
 fn decode_zero_initial(c1: char, c2: char, scheme: PinyinScheme) -> Option<&'static str> {
     match scheme {
-        // 小鹤双拼 & 自然码: 1-letter finals double (aa/ee/oo), 2-letter keep literal (ai/an/ao/ei/en/er/ou), 3-letter use first+finalKey (ah=ang, eg=eng)
-        PinyinScheme::Xiaohe | PinyinScheme::Ziranma => match (c1, c2) {
+        // 小鹤双拼: 1-letter finals double (aa/ee/oo), 2-letter keep literal (ai/an/ao/ei/en/er/ou), 3-letter use first+finalKey (ah=ang, eg=eng)
+        PinyinScheme::Xiaohe => match (c1, c2) {
             ('a', 'a') => Some("a"),
             ('a', 'i') => Some("ai"),
             ('a', 'n') => Some("an"),
@@ -249,6 +249,22 @@ fn decode_zero_initial(c1: char, c2: char, scheme: PinyinScheme) -> Option<&'sta
             ('e', 'r') => Some("er"),
             ('o', 'o') => Some("o"),
             ('o', 'u') => Some("ou"),
+            _ => None,
+        },
+        // 自然码双拼: supports both `first_letter + final` AND traditional `o + finalKey` zero-initial conventions
+        PinyinScheme::Ziranma => match (c1, c2) {
+            ('a', 'a') | ('o', 'a') => Some("a"),
+            ('a', 'i') | ('o', 'l') => Some("ai"),
+            ('a', 'n') | ('o', 'j') => Some("an"),
+            ('a', 'h') | ('o', 'h') => Some("ang"),
+            ('a', 'o') | ('o', 'k') => Some("ao"),
+            ('e', 'e') | ('o', 'e') => Some("e"),
+            ('e', 'i') | ('o', 'z') => Some("ei"),
+            ('e', 'n') | ('o', 'f') => Some("en"),
+            ('e', 'g') | ('o', 'g') => Some("eng"),
+            ('e', 'r') | ('o', 'r') => Some("er"),
+            ('o', 'o') => Some("o"),
+            ('o', 'u') | ('o', 'b') => Some("ou"),
             _ => None,
         },
         // 微软双拼 & 搜狗双拼: zero-initial always starts with `o` + final key
@@ -309,7 +325,7 @@ fn map_finals(c: char, scheme: PinyinScheme) -> &'static [&'static str] {
             'y' => &["un"],
             'u' => &["u"],
             'i' => &["i"],
-            'o' => &["o", "uo"],
+            'o' => &["uo", "o"],
             'p' => &["ie"],
             'a' => &["a"],
             's' => &["ong", "iong"],
@@ -339,7 +355,7 @@ fn map_finals(c: char, scheme: PinyinScheme) -> &'static [&'static str] {
             'y' => &["ing", "uai"],
             'u' => &["u"],
             'i' => &["i"],
-            'o' => &["o", "uo"],
+            'o' => &["uo", "o"],
             'p' => &["un"],
             'a' => &["a"],
             's' => &["ong", "iong"],
@@ -369,7 +385,7 @@ fn map_finals(c: char, scheme: PinyinScheme) -> &'static [&'static str] {
             'y' => &["uai", "v"],
             'u' => &["u"],
             'i' => &["i"],
-            'o' => &["o", "uo"],
+            'o' => &["uo", "o"],
             'p' => &["un"],
             'a' => &["a"],
             's' => &["ong", "iong"],
@@ -400,7 +416,7 @@ fn map_finals(c: char, scheme: PinyinScheme) -> &'static [&'static str] {
             'y' => &["ing"],
             'u' => &["u"],
             'i' => &["i"],
-            'o' => &["o", "uo"],
+            'o' => &["uo", "o"],
             'p' => &["uan"],
             'a' => &["a"],
             's' => &["ong", "iong"],
