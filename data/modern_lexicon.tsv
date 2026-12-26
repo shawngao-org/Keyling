@@ -555,5 +555,73 @@
 繁体	fan'ti	4800	Traditional Chinese		n.
 简体中文	jian'ti'zhong'wen	5400	Simplified Chinese		n.
 繁体中文	fan'ti'zhong'wen	4600	Traditional Chinese		n.
-输入法	shu'ru'fa	6400	input method|IME		n.
-中文输入法	zhong'wen'shu'ru'fa	4400	Chinese input method		n.
+输入法	shu'ru'fa	7200	input method|IME		n.
+中文输入法	zhong'wen'shu'ru'fa	4800	Chinese input method		n.
+搜狗输入法	sou'gou'shu'ru'fa	5600	Sogou Input Method		n.
+微信输入法	wei'xin'shu'ru'fa	4800	WeChat Input Method		n.
+苹果输入法	ping'guo'shu'ru'fa	4200	Apple Input Method		n.
+雾凇拼音	wu'song'pin'yin	3800	Rime Ice Pinyin		n.
+万象拼音	wan'xiang'pin'yin	3800	Wanxiang Pinyin		n.
+白霜拼音	bai'shuang'pin'yin	3400	Rime Frost Pinyin		n.
+小鹤双拼	xiao'he'shuang'pin	4400	Xiaohe Shuangpin		n.
+自然码	zi'ran'ma	3800	Ziranma Shuangpin		n.
+微软双拼	wei'ruan'shuang'pin	3800	Microsoft Shuangpin		n.
+候选词	hou'xuan'ci	5400	candidate words		n.
+候选词框	hou'xuan'ci'kuang	4600	candidate window|candidate box		n.
+候选框	hou'xuan'kuang	4400	candidate box		n.
+生词本	sheng'ci'ben	4200	vocabulary book		n.
+剪贴板	jian'tie'ban	4800	clipboard		n.
+偏好设置	pian'hao'she'zhi	4800	preferences|settings		n.
+定时更新	ding'shi'geng'xin	4600	scheduled update|periodic update		v./n.
+自动更新	zi'dong'geng'xin	5000	auto-update		v./n.
+热更新	re'geng'xin	4400	hot update|hot reload		n.
+词库来源	ci'ku'lai'yuan	4200	lexicon sources		n.
+上下乱飞	shang'xia'luan'fei	3600	jump wildly up and down		phr.
+达不到	da'bu'dao	6200	cannot reach|fall short of		v.
+跟手	gen'shou	4600	responsive|snappy		adj.
+不跟手	bu'gen'shou	4200	laggy|unresponsive		adj.
+开箱即用	kai'xiang'ji'yong	4400	out of the box		phr.
+端到端	duan'dao'duan	4600	end-to-end		adj.
+遥遥领先	yao'yao'ling'xian	4400	far ahead		phr.
+智能体	zhi'neng'ti	5400	AI agent		n.
+多模态	duo'mo'tai	4800	multimodal		adj./n.
+思维链	si'wei'lian	4400	chain of thought		n.
+知识蒸馏	zhi'shi'zheng'liu	3800	knowledge distillation		n.
+向量数据库	xiang'liang'shu'ju'ku	4000	vector database		n.
+上下文	shang'xia'wen	5200	context		n.
+提示词	ti'shi'ci	5200	prompt		n.
+工作流	gong'zuo'liu	4800	workflow		n.
+知识库	zhi'shi'ku	4800	knowledge base		n.
+情绪价值	qing'xu'jia'zhi	4800	emotional value		n.
+松弛感	song'chi'gan	4400	effortless vibe|sense of ease		n.
+显眼包	xian'yan'bao	4000	attention grabber|standout		n.
+搭子	da'zi	4400	activity buddy		n.
+班味	ban'wei	3800	work fatigue vibe		n.
+预制菜	yu'zhi'cai	4200	pre-made dish		n.
+性价比	xing'jia'bi	6400	cost-effectiveness|value for money		n.
+世界是个草台班子	shi'jie'shi'ge'cao'tai'ban'zi	3600	the world is a makeshift stage		phr.
+永远的神	yong'yuan'de'shen	4600	GOAT|eternal god		phr.
+笑死我了	xiao'si'wo'le	5200	laughing to death|LMAO		phr.
+不好意思	bu'hao'yi'si	7200	excuse me|sorry		phr.
+稍等一下	shao'deng'yi'xia	6200	wait a moment		phr.
+没问题	mei'wen'ti	7200	no problem		phr.
+怎么回事	zen'me'hui'shi	6000	what's going on		phr.
+什么情况	shen'me'qing'kuang	5800	what's the situation		phr.
+这个问题	zhe'ge'wen'ti	7800	this problem|this question		phr.
+也就是说	ye'jiu'shi'shuo	7200	that is to say|in other words		phr.
+产品经理	chan'pin'jing'li	6000	product manager		n.
+注释掉	zhu'shi'diao	4200	comment out		v.
+B站	b'zhan	5600	Bilibili		n.
+A股	a'gu	5400	A-shares		n.
+UP主	up'zhu	5000	content creator|uploader		n.
+P图	p'tu	4800	photo editing|Photoshop		v./n.
+T恤	t'xu	5000	T-shirt		n.
+U盘	u'pan	5200	USB flash drive		n.
+K歌	k'ge	4600	karaoke		v./n.
+AA制	aa'zhi	4400	going Dutch|split the bill		n.
+卡bug	ka'bug	4000	trigger a glitch|stuck on a bug		v.
+修bug	xiu'bug	4400	fix a bug		v.
+写bug	xie'bug	4000	write bugs		v.
+发offer	fa'offer	4200	send a job offer		v.
+做PPT	zuo'ppt	4400	make slides|make a PPT		v.
+提PR	ti'pr	4000	open a pull request		v.
