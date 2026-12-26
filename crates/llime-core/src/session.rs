@@ -6,7 +6,8 @@ use llime_engine::{
 };
 use llime_plugin::PluginManifest;
 use llime_storage::dict_sync::{
-    default_dicts_dir, resolve_dictionary_paths, sync_official_dictionaries,
+    default_dicts_dir, resolve_all_dictionary_paths, sync_multi_source_dictionaries,
+    MultiSourceSyncConfig,
 };
 use llime_storage::{
     export_vocab_anki_tsv, export_vocab_csv, AsyncStorage, ClipboardItem, VocabEntry,
@@ -174,10 +175,31 @@ pub struct KeyResponse {
 pub struct DictStats {
     pub lexicon_entries: usize,
     pub bilingual_entries: usize,
+    #[serde(default)]
+    pub bigram_entries: usize,
     pub last_sync_secs: u64,
     pub auto_sync_enabled: bool,
     pub sync_interval_hours: u64,
     pub sync_status_message: String,
+}
+
+#[derive(Debug, Clone)]
+struct LiveSyncSettings {
+    auto_sync_enabled: bool,
+    interval_hours: u64,
+    last_sync_secs: u64,
+    sources: MultiSourceSyncConfig,
+}
+
+impl LiveSyncSettings {
+    fn from_config(cfg: &AppConfig) -> Self {
+        Self {
+            auto_sync_enabled: cfg.dict_auto_sync_enabled,
+            interval_hours: cfg.dict_sync_interval_hours.max(1),
+            last_sync_secs: cfg.dict_last_sync_secs,
+            sources: cfg.multi_source_sync_config(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +271,7 @@ pub struct ImeRuntime {
     // Background-loaded / synced lexicon hot-swap slot (ZERO main-thread disk IO!)
     pending_lexicon: Arc<Mutex<Option<(StaticLexicon, Option<u64>)>>>,
     pending_lexicon_ready: Arc<AtomicBool>,
+    live_sync_settings: Arc<Mutex<LiveSyncSettings>>,
     sync_status_message: Arc<Mutex<String>>,
     status_toast: Option<String>,
 }
@@ -323,6 +346,7 @@ impl ImeRuntime {
             .enable_all()
             .build()
             .expect("failed to start tokio background runtime");
+        let live_sync_settings = Arc::new(Mutex::new(LiveSyncSettings::from_config(&config)));
 
         Self {
             config,
@@ -353,6 +377,7 @@ impl ImeRuntime {
             pending_async_task: None,
             pending_lexicon: Arc::new(Mutex::new(None)),
             pending_lexicon_ready: Arc::new(AtomicBool::new(false)),
+            live_sync_settings,
             sync_status_message: Arc::new(Mutex::new("已就绪".to_string())),
             status_toast: None,
         }
@@ -363,84 +388,101 @@ impl ImeRuntime {
         let pending_ready = Arc::clone(&self.pending_lexicon_ready);
         let status_msg = Arc::clone(&self.sync_status_message);
         let translator = Arc::clone(&self.translator);
-        let auto_sync = self.config.dict_auto_sync_enabled;
-        let interval_hours = self.config.dict_sync_interval_hours.max(1);
-        let last_sync = self.config.dict_last_sync_secs;
-        let google_url = self.config.dict_google_source_url.clone();
-        let cedict_url = self.config.dict_cedict_source_url.clone();
+        let live_settings = Arc::clone(&self.live_sync_settings);
 
         self.tokio_rt.spawn(async move {
-            // 1. Immediately hydrate full embedded 285k+ Chinese lexicon + 80k+ bigrams + bundled/cached Google 65k & CC-CEDICT off-thread
-            let (g_path, c_path) = resolve_dictionary_paths();
+            // 1. Immediately hydrate full embedded 360k+ Chinese lexicon + 130k+ bigrams + cached multi-source dicts off-thread
+            let paths = resolve_all_dictionary_paths();
             if let Ok(mut s) = status_msg.lock() {
                 *s = "正在后台加载现代词库与二元语法模型...".to_string();
             }
             let lex = tokio::task::spawn_blocking(move || {
-                StaticLexicon::load_with_external_dicts(g_path.as_deref(), c_path.as_deref())
+                StaticLexicon::load_with_all_dicts(
+                    paths.google_path.as_deref(),
+                    paths.cedict_path.as_deref(),
+                    paths.community_path.as_deref(),
+                )
             })
             .await;
             if let Ok(loaded_lex) = lex {
                 let count = loaded_lex.entries.len();
                 let bi_count = loaded_lex.zh_to_en.len();
+                let bg_count = loaded_lex.packed_bigrams.len();
                 if let Ok(mut slot) = pending.lock() {
                     *slot = Some((loaded_lex, None));
                     pending_ready.store(true, Ordering::Release);
                 }
                 if let Ok(mut s) = status_msg.lock() {
-                    *s = format!("已加载 {} 拼音词条 · {} 双语词条", count, bi_count);
+                    *s = format!(
+                        "已加载 {} 拼音词条 · {} 双语词条 · {} 组词搭配",
+                        count, bi_count, bg_count
+                    );
                 }
             }
 
-            // 2. Periodic scheduled official dictionary sync (respects network_enabled gate)
-            if !auto_sync {
-                return;
-            }
-            let mut next_sync_due = last_sync.saturating_add(interval_hours * 3600);
+            // 2. Periodic scheduled multi-source dictionary sync (live-reactive to config edits & network_enabled gate)
+            let mut backoff_until_secs: u64 = 0;
             loop {
                 let now = now_unix_secs();
-                if translator.is_network_enabled() && now >= next_sync_due {
-                    if let Ok(mut s) = status_msg.lock() {
-                        *s = "正在定时拉取 Google 官方拼音词库与 CC-CEDICT...".to_string();
-                    }
-                    let target_dir = default_dicts_dir();
-                    match sync_official_dictionaries(&google_url, &cedict_url, &target_dir).await {
-                        Ok((gp, cp)) => {
-                            let lex = tokio::task::spawn_blocking(move || {
-                                StaticLexicon::load_with_external_dicts(Some(&gp), Some(&cp))
-                            })
-                            .await;
-                            if let Ok(loaded_lex) = lex {
-                                let count = loaded_lex.entries.len();
-                                let bi_count = loaded_lex.zh_to_en.len();
-                                let synced_ts = now_unix_secs();
-                                if let Ok(mut slot) = pending.lock() {
-                                    *slot = Some((loaded_lex, Some(synced_ts)));
-                                    pending_ready.store(true, Ordering::Release);
-                                }
-                                if let Ok(mut s) = status_msg.lock() {
-                                    *s = format!(
-                                        "定时同步成功：{} 词条 · {} 双语词条",
-                                        count, bi_count
-                                    );
-                                }
-                                next_sync_due = synced_ts.saturating_add(interval_hours * 3600);
-                            }
+                let snapshot_cfg = live_settings.lock().ok().map(|g| g.clone());
+                if let Some(cfg_now) = snapshot_cfg {
+                    let due_secs = cfg_now
+                        .last_sync_secs
+                        .saturating_add(cfg_now.interval_hours.max(1) * 3600)
+                        .max(backoff_until_secs);
+                    if cfg_now.auto_sync_enabled && translator.is_network_enabled() && now >= due_secs
+                    {
+                        if let Ok(mut s) = status_msg.lock() {
+                            *s = "正在定时增量同步多源现代词库与热词...".to_string();
                         }
-                        Err(err) => {
-                            if let Ok(mut s) = status_msg.lock() {
-                                *s = format!("词库定时同步暂缓（保留本地词库）：{}", err);
+                        let target_dir = default_dicts_dir();
+                        match sync_multi_source_dictionaries(&cfg_now.sources, &target_dir).await {
+                            Ok(st) => {
+                                let resolved = resolve_all_dictionary_paths();
+                                let lex = tokio::task::spawn_blocking(move || {
+                                    StaticLexicon::load_with_all_dicts(
+                                        resolved.google_path.as_deref(),
+                                        resolved.cedict_path.as_deref(),
+                                        resolved.community_path.as_deref(),
+                                    )
+                                })
+                                .await;
+                                if let Ok(loaded_lex) = lex {
+                                    let count = loaded_lex.entries.len();
+                                    let bi_count = loaded_lex.zh_to_en.len();
+                                    let synced_ts = st.synced_at_secs.max(now_unix_secs());
+                                    if let Ok(mut g) = live_settings.lock() {
+                                        g.last_sync_secs = synced_ts;
+                                    }
+                                    if let Ok(mut slot) = pending.lock() {
+                                        *slot = Some((loaded_lex, Some(synced_ts)));
+                                        pending_ready.store(true, Ordering::Release);
+                                    }
+                                    if let Ok(mut s) = status_msg.lock() {
+                                        *s = format!(
+                                            "定时同步完成（{}/{} 源）：{} 词条 · {} 双语词条",
+                                            st.updated_sources, st.total_sources, count, bi_count
+                                        );
+                                    }
+                                    backoff_until_secs = 0;
+                                }
                             }
-                            // Retry after 1 hour on transient network failure
-                            next_sync_due = now.saturating_add(3600);
+                            Err(err) => {
+                                if let Ok(mut s) = status_msg.lock() {
+                                    *s = format!("词库定时同步暂缓（保留本地词库）：{}", err);
+                                }
+                                // Retry after 1 hour on transient network failure
+                                backoff_until_secs = now.saturating_add(3600);
+                            }
                         }
                     }
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(900)).await;
             }
         });
     }
 
-    /// Manually trigger a background sync of Google official Pinyin + CC-CEDICT dictionaries.
+    /// Manually trigger a background incremental sync of all enabled open-source & custom dictionary feeds.
     pub fn trigger_dict_sync_now(&self) -> bool {
         if !self.config.network_enabled {
             if let Ok(mut s) = self.sync_status_message.lock() {
@@ -451,30 +493,41 @@ impl ImeRuntime {
         let pending = Arc::clone(&self.pending_lexicon);
         let pending_ready = Arc::clone(&self.pending_lexicon_ready);
         let status_msg = Arc::clone(&self.sync_status_message);
-        let google_url = self.config.dict_google_source_url.clone();
-        let cedict_url = self.config.dict_cedict_source_url.clone();
+        let live_settings = Arc::clone(&self.live_sync_settings);
+        let sync_cfg = self.config.multi_source_sync_config();
 
         if let Ok(mut s) = status_msg.lock() {
-            *s = "正在拉取 Google 官方词库与 CC-CEDICT...".to_string();
+            *s = "正在增量同步多源现代词库与 CC-CEDICT...".to_string();
         }
         self.tokio_rt.spawn(async move {
             let target_dir = default_dicts_dir();
-            match sync_official_dictionaries(&google_url, &cedict_url, &target_dir).await {
-                Ok((gp, cp)) => {
+            match sync_multi_source_dictionaries(&sync_cfg, &target_dir).await {
+                Ok(st) => {
+                    let resolved = resolve_all_dictionary_paths();
                     let lex = tokio::task::spawn_blocking(move || {
-                        StaticLexicon::load_with_external_dicts(Some(&gp), Some(&cp))
+                        StaticLexicon::load_with_all_dicts(
+                            resolved.google_path.as_deref(),
+                            resolved.cedict_path.as_deref(),
+                            resolved.community_path.as_deref(),
+                        )
                     })
                     .await;
                     if let Ok(loaded_lex) = lex {
                         let count = loaded_lex.entries.len();
                         let bi_count = loaded_lex.zh_to_en.len();
-                        let synced_ts = now_unix_secs();
+                        let synced_ts = st.synced_at_secs.max(now_unix_secs());
+                        if let Ok(mut g) = live_settings.lock() {
+                            g.last_sync_secs = synced_ts;
+                        }
                         if let Ok(mut slot) = pending.lock() {
                             *slot = Some((loaded_lex, Some(synced_ts)));
                             pending_ready.store(true, Ordering::Release);
                         }
                         if let Ok(mut s) = status_msg.lock() {
-                            *s = format!("同步完成：{} 词条 · {} 双语词条", count, bi_count);
+                            *s = format!(
+                                "同步完成（{}/{} 源）：{} 词条 · {} 双语词条",
+                                st.updated_sources, st.total_sources, count, bi_count
+                            );
                         }
                     }
                 }
@@ -517,6 +570,7 @@ impl ImeRuntime {
         DictStats {
             lexicon_entries: self.engine.lexicon.entries.len(),
             bilingual_entries: self.engine.lexicon.zh_to_en.len(),
+            bigram_entries: self.engine.lexicon.packed_bigrams.len(),
             last_sync_secs: self.config.dict_last_sync_secs,
             auto_sync_enabled: self.config.dict_auto_sync_enabled,
             sync_interval_hours: self.config.dict_sync_interval_hours,
@@ -563,7 +617,18 @@ impl ImeRuntime {
             } else {
                 None
             };
-            let phonetic = if target_lang.starts_with("zh") {
+            let is_chinese_mixed_en = self.config.input_mode == InputMode::Chinese
+                && active_cand
+                    .map(|c| c.kind == CandidateKind::English)
+                    .unwrap_or_else(|| source_lang.starts_with("en"));
+            let phonetic = if is_chinese_mixed_en && target_lang.starts_with("zh") {
+                let en_ipa = self.engine.english_to_ipa(source_text);
+                if !en_ipa.is_empty() {
+                    en_ipa
+                } else {
+                    self.engine.chinese_to_pinyin(trimmed)
+                }
+            } else if target_lang.starts_with("zh") {
                 self.engine.chinese_to_pinyin(trimmed)
             } else if target_lang.starts_with("en") {
                 self.engine.english_to_ipa(trimmed)
@@ -873,12 +938,8 @@ impl ImeRuntime {
                         || (ch == '\'' && !self.preedit.is_empty())
                         || is_shuangpin_semi)
                 {
-                    if ch.is_ascii_uppercase() && self.preedit.is_empty() {
-                        self.punct_state.record_committed(&ev.text);
-                        return self.response(false, None, 0, 0);
-                    }
                     let pos = self.preedit_cursor.min(self.preedit.len());
-                    self.preedit.insert(pos, ch.to_ascii_lowercase());
+                    self.preedit.insert(pos, ch);
                     self.preedit_cursor = pos + 1;
                     self.target_language_focused = false;
                     self.selected_target_idx = 0;
@@ -1024,6 +1085,33 @@ impl ImeRuntime {
         }
     }
 
+    fn effective_langs_for_candidate(&self, cand: Option<&Candidate>) -> (&'static str, String) {
+        if self.config.input_mode == InputMode::Chinese
+            && cand.map(|c| c.kind == CandidateKind::English).unwrap_or(false)
+        {
+            let target = if !self.config.english_target_lang.is_empty()
+                && !self.config.english_target_lang.eq_ignore_ascii_case("none")
+            {
+                self.config.english_target_lang.clone()
+            } else if !self.config.learning_target_lang.is_empty()
+                && !self.config.learning_target_lang.eq_ignore_ascii_case("none")
+                && !self.config.learning_target_lang.eq_ignore_ascii_case("en")
+            {
+                self.config.learning_target_lang.clone()
+            } else if self.config.learning_target_lang.eq_ignore_ascii_case("en") {
+                "zh-CN".to_string()
+            } else {
+                "none".to_string()
+            };
+            return ("en", target);
+        }
+        (self.active_source_lang(), self.active_target_lang().to_string())
+    }
+
+    fn effective_langs_for_selected(&self) -> (&'static str, String) {
+        self.effective_langs_for_candidate(self.source_candidates.get(self.selected_source_idx))
+    }
+
     fn recompute_candidates(&mut self) {
         let now = now_unix_secs();
         let target_lang = self.active_target_lang().to_string();
@@ -1033,10 +1121,11 @@ impl ImeRuntime {
             Some(target_lang.as_str())
         };
         self.source_candidates = match self.config.input_mode {
-            InputMode::Chinese => self.engine.query_chinese_with_context(
+            InputMode::Chinese => self.engine.query_chinese_with_options(
                 &self.preedit,
                 self.config.pinyin_scheme,
                 self.config.jianpin_enabled,
+                self.config.enable_chinese_mixed_english,
                 &self.config.fuzzy_pinyin,
                 self.prev_committed_word.as_deref(),
                 target_opt,
@@ -1077,12 +1166,13 @@ impl ImeRuntime {
             return;
         }
 
+        let (eff_source, eff_target) = self.effective_langs_for_selected();
         let source_text = top.text.clone();
         let source_reading = StaticLexicon::normalize_reading_key(&top.reading_pinyin);
-        let source_lang = self.active_source_lang().to_string();
-        let target_lang = self.active_target_lang().to_string();
+        let source_lang = eff_source.to_string();
+        let target_lang = eff_target;
         let mode = self.config.translation_mode;
-        let local_fallback = self.translator.translate_local_sync_with_reading(
+        let mut local_fallback = self.translator.translate_local_sync_with_reading(
             &self.engine,
             &source_text,
             if source_reading.is_empty() {
@@ -1094,6 +1184,32 @@ impl ImeRuntime {
             &target_lang,
             mode,
         );
+        if local_fallback.is_none()
+            && source_lang == "en"
+            && target_lang.eq_ignore_ascii_case("zh-CN")
+        {
+            if let Some(ref bi) = top.bilingual {
+                if !bi.translations.is_empty() {
+                    local_fallback = Some(TranslationResult {
+                        source_text: source_text.clone(),
+                        source_reading: source_reading.clone(),
+                        source_lang: source_lang.clone(),
+                        target_lang: target_lang.clone(),
+                        translations: bi.translations.clone(),
+                        ipa: bi.ipa.clone(),
+                        pos: bi.pos.clone(),
+                        meaning: bi.meaning.clone(),
+                        example: bi.example.clone(),
+                        polished: None,
+                        grammar_note: None,
+                        provider_id: "local-dict".to_string(),
+                        mode,
+                        from_cache: false,
+                        is_offline_fallback: !self.config.network_enabled,
+                    });
+                }
+            }
+        }
 
         // If local dictionary/cache already has an instant translation in Traditional mode, done!
         if mode == TranslationMode::Traditional && local_fallback.is_some() {
@@ -1157,6 +1273,7 @@ impl ImeRuntime {
         let cb = self.async_callback.clone();
         let base_snapshot = base_snapshot.clone();
         let enable_ai_polish = self.config.enable_ai_polish_grammar;
+        let is_chinese_mode = self.config.input_mode == InputMode::Chinese;
         let PendingAsyncTranslation {
             gen_id,
             source_text,
@@ -1167,6 +1284,7 @@ impl ImeRuntime {
             mode,
             local_fallback,
         } = pending;
+        let is_chinese_mixed_en = is_chinese_mode && source_lang.starts_with("en");
 
         self.tokio_rt.spawn(async move {
             // 140ms debounce avoids churning background sockets/workers during rapid burst typing (~60-110ms/key)
@@ -1193,7 +1311,14 @@ impl ImeRuntime {
             let mut snap = base_snapshot;
             if let Some(mut res) = res_opt {
                 if !res.translations.is_empty() {
-                    if res.ipa.is_empty() {
+                    if is_chinese_mixed_en && target_lang.starts_with("zh") {
+                        let en_ipa = llime_engine::lookup_english_ipa(&source_text);
+                        if !en_ipa.is_empty() {
+                            res.ipa = en_ipa;
+                        } else if res.ipa.is_empty() {
+                            res.ipa = chinese_to_pinyin_from_map(&pinyin_map, &res.translations[0]);
+                        }
+                    } else if res.ipa.is_empty() {
                         if target_lang.starts_with("zh") {
                             res.ipa = chinese_to_pinyin_from_map(&pinyin_map, &res.translations[0]);
                         } else if target_lang.starts_with("en") {
@@ -1253,7 +1378,7 @@ impl ImeRuntime {
     }
 
     fn is_learning_active(&self) -> bool {
-        let target = self.active_target_lang();
+        let (_, target) = self.effective_langs_for_selected();
         self.config.enable_bilingual_input
             && !target.is_empty()
             && !target.eq_ignore_ascii_case("none")
@@ -1273,9 +1398,35 @@ impl ImeRuntime {
             return (None, "disabled".to_string());
         }
 
+        let (eff_source, eff_target) = self.effective_langs_for_selected();
+        let is_chinese_mixed_en =
+            self.config.input_mode == InputMode::Chinese && cand.kind == CandidateKind::English;
+        let resolve_phonetic = |raw_ipa: &str, translations: &[String]| -> String {
+            if is_chinese_mixed_en && eff_target.starts_with("zh") {
+                let en_ipa = self.engine.english_to_ipa(&cand.text);
+                if !en_ipa.is_empty() {
+                    en_ipa
+                } else if !raw_ipa.is_empty() {
+                    raw_ipa.to_string()
+                } else {
+                    self.engine.chinese_to_pinyin(&translations[0])
+                }
+            } else if raw_ipa.is_empty() {
+                if eff_target.starts_with("zh") {
+                    self.engine.chinese_to_pinyin(&translations[0])
+                } else if eff_target.starts_with("en") {
+                    llime_engine::lookup_english_ipa_from_translations(translations)
+                } else {
+                    String::new()
+                }
+            } else {
+                raw_ipa.to_string()
+            }
+        };
+
         let cand_reading_norm = StaticLexicon::normalize_reading_key(&cand.reading_pinyin);
 
-        // 1. Check async enriched / loading / not_found state (strictly matched by BOTH word & Pinyin reading!)
+        // 1. Check async enriched / loading / not_found state (strictly matched by word, Pinyin reading, and effective lang pair!)
         let cur_gen = self.translation_gen.load(Ordering::SeqCst);
         if let Ok(guard) = self.async_translation.lock() {
             match &*guard {
@@ -1283,19 +1434,11 @@ impl ImeRuntime {
                     if result.source_text == cand.text
                         && StaticLexicon::normalize_reading_key(&result.source_reading)
                             == cand_reading_norm
+                        && result.source_lang.eq_ignore_ascii_case(eff_source)
+                        && result.target_lang.eq_ignore_ascii_case(&eff_target)
                         && !result.translations.is_empty() =>
                 {
-                    let phonetic = if result.ipa.is_empty() {
-                        if self.active_target_lang().starts_with("zh") {
-                            self.engine.chinese_to_pinyin(&result.translations[0])
-                        } else if self.active_target_lang().starts_with("en") {
-                            llime_engine::lookup_english_ipa_from_translations(&result.translations)
-                        } else {
-                            String::new()
-                        }
-                    } else {
-                        result.ipa.clone()
-                    };
+                    let phonetic = resolve_phonetic(&result.ipa, &result.translations);
                     return (
                         Some(UiTranslationPreview {
                             source_word: result.source_text.clone(),
@@ -1354,22 +1497,12 @@ impl ImeRuntime {
             } else {
                 Some(cand_reading_norm.as_str())
             },
-            self.active_source_lang(),
-            self.active_target_lang(),
+            eff_source,
+            &eff_target,
             self.config.translation_mode,
         ) {
             if !tr.translations.is_empty() {
-                let phonetic = if tr.ipa.is_empty() {
-                    if self.active_target_lang().starts_with("zh") {
-                        self.engine.chinese_to_pinyin(&tr.translations[0])
-                    } else if self.active_target_lang().starts_with("en") {
-                        llime_engine::lookup_english_ipa_from_translations(&tr.translations)
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    tr.ipa
-                };
+                let phonetic = resolve_phonetic(&tr.ipa, &tr.translations);
                 return (
                     Some(UiTranslationPreview {
                         source_word: tr.source_text,
@@ -1386,6 +1519,53 @@ impl ImeRuntime {
                     }),
                     "ready".to_string(),
                 );
+            }
+        }
+
+        // 3. Pre-attached `en_to_zh` bilingual info on English candidates (ONLY when target is `zh-CN` or `zh-TW`)
+        if eff_source == "en" {
+            let norm_tgt = StaticLexicon::normalize_target_lang(&eff_target);
+            if norm_tgt == "zh-cn" || norm_tgt == "zh-tw" {
+                let bi_opt = if norm_tgt == "zh-tw" {
+                    self.engine
+                        .lookup_bilingual(&cand.text, "en", &eff_target)
+                        .or_else(|| {
+                            cand.bilingual.as_ref().map(|b| {
+                                let mut cloned = b.clone();
+                                cloned.translations = cloned
+                                    .translations
+                                    .iter()
+                                    .map(|s| self.engine.lexicon.to_traditional_chinese(s))
+                                    .collect();
+                                if !cloned.meaning.is_empty() {
+                                    cloned.meaning =
+                                        self.engine.lexicon.to_traditional_chinese(&cloned.meaning);
+                                }
+                                cloned
+                            })
+                        })
+                } else {
+                    cand.bilingual.clone()
+                };
+                if let Some(bi) = bi_opt.filter(|b| !b.translations.is_empty()) {
+                    let phonetic = resolve_phonetic(&bi.ipa, &bi.translations);
+                    return (
+                        Some(UiTranslationPreview {
+                            source_word: cand.text.clone(),
+                            primary_translation: bi.translations[0].clone(),
+                            all_translations: bi.translations,
+                            ipa: phonetic,
+                            pos: bi.pos,
+                            meaning: bi.meaning,
+                            example: bi.example,
+                            polished: None,
+                            grammar_note: None,
+                            provider_id: "local-dict".to_string(),
+                            is_offline_fallback: !self.config.network_enabled,
+                        }),
+                        "ready".to_string(),
+                    );
+                }
             }
         }
 
@@ -1410,8 +1590,8 @@ impl ImeRuntime {
             });
             return;
         };
-        let source_lang = self.active_source_lang().to_string();
-        let target_lang = self.active_target_lang().to_string();
+        let (eff_source, target_lang) = self.effective_langs_for_selected();
+        let source_lang = eff_source.to_string();
         let key = (preview.source_word.clone(), target_lang.clone());
 
         if self.vocab_keys.contains(&key) {
@@ -1550,14 +1730,14 @@ impl ImeRuntime {
                     .cloned()
                     .unwrap_or(preview.primary_translation.clone());
                 if self.config.enable_vocab_book {
-                    let target_lang = self.active_target_lang().to_string();
+                    let (eff_source, target_lang) = self.effective_langs_for_selected();
                     let key = (preview.source_word.clone(), target_lang.clone());
                     if !self.vocab_keys.contains(&key) {
                         self.vocab_keys.insert(key);
                         self.storage.upsert_vocab_async(VocabEntry {
                             source_word: preview.source_word.clone(),
                             target_word: chosen.clone(),
-                            source_lang: self.active_source_lang().to_string(),
+                            source_lang: eff_source.to_string(),
                             target_lang,
                             ipa: preview.ipa,
                             pos: preview.pos,
@@ -1594,7 +1774,9 @@ impl ImeRuntime {
             let clean_preedit = self.preedit.replace('\'', "");
             let remaining_pinyin = if !is_special_kind
                 && cand.kind != CandidateKind::English
-                && clean_preedit.starts_with(&cand.pinyin)
+                && clean_preedit
+                    .to_ascii_lowercase()
+                    .starts_with(&cand.pinyin.to_ascii_lowercase())
                 && cand.pinyin.len() < clean_preedit.len()
             {
                 Some(clean_preedit[cand.pinyin.len()..].to_string())
@@ -1715,7 +1897,7 @@ impl ImeRuntime {
 
     pub fn snapshot(&self) -> UiSnapshot {
         let (preview, translation_status) = self.resolve_translation();
-        let active_target = self.active_target_lang().to_string();
+        let (eff_source, active_target) = self.effective_langs_for_selected();
         let is_current_in_vocab = preview
             .as_ref()
             .map(|p| self.vocab_keys.contains(&(p.source_word.clone(), active_target.clone())))
@@ -1782,9 +1964,8 @@ impl ImeRuntime {
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    let in_v = self
-                        .vocab_keys
-                        .contains(&(c.text.clone(), active_target.clone()));
+                    let (_, cand_target) = self.effective_langs_for_candidate(Some(c));
+                    let in_v = self.vocab_keys.contains(&(c.text.clone(), cand_target));
                     let annotation = match c.kind {
                         CandidateKind::Stroke => self.engine.chinese_to_pinyin(&c.text),
                         CandidateKind::QuickInput(badge) => badge.as_str().to_string(),
@@ -1815,22 +1996,31 @@ impl ImeRuntime {
         let show_learning_card = preview.is_some()
             && (self.target_language_focused || self.config.enable_aux_learning_info);
 
+        let sel_is_english = self
+            .source_candidates
+            .get(self.selected_source_idx)
+            .map(|c| c.kind == CandidateKind::English)
+            .unwrap_or(false);
         let (display_preedit, display_preedit_cursor) = if self.preedit.is_empty() {
             (String::new(), 0)
-        } else if self.config.input_mode == InputMode::English {
-            (self.preedit.clone(), self.preedit_cursor.min(self.preedit.len()))
+        } else if self.config.input_mode == InputMode::English || sel_is_english {
+            (
+                self.preedit.clone(),
+                self.preedit_cursor.min(self.preedit.len()),
+            )
         } else {
-            self.engine.format_preedit_with_scheme(
+            self.engine.format_preedit_with_scheme_and_fuzzy(
                 &self.preedit,
                 self.preedit_cursor,
                 self.config.pinyin_scheme,
+                &self.config.fuzzy_pinyin,
             )
         };
 
         let (selected_candidate_reading, selected_translation_query, selected_translation_query_lang) =
             if let Some(sel_cand) = self.source_candidates.get(self.selected_source_idx) {
                 let r_norm = StaticLexicon::normalize_reading_key(&sel_cand.reading_pinyin);
-                if self.active_source_lang().starts_with("zh") {
+                if eff_source.starts_with("zh") {
                     let dq = self.engine.disambiguate_zh_query(
                         &sel_cand.text,
                         if r_norm.is_empty() {
@@ -1841,18 +2031,10 @@ impl ImeRuntime {
                     );
                     (r_norm, dq.nmt_query_text, dq.nmt_query_lang)
                 } else {
-                    (
-                        r_norm,
-                        sel_cand.text.clone(),
-                        self.active_source_lang().to_string(),
-                    )
+                    (r_norm, sel_cand.text.clone(), eff_source.to_string())
                 }
             } else {
-                (
-                    String::new(),
-                    String::new(),
-                    self.active_source_lang().to_string(),
-                )
+                (String::new(), String::new(), eff_source.to_string())
             };
 
         UiSnapshot {
@@ -1862,7 +2044,7 @@ impl ImeRuntime {
             preedit_cursor: self.preedit_cursor,
             display_preedit_cursor,
             input_mode: self.config.input_mode,
-            source_lang: self.active_source_lang().to_string(),
+            source_lang: eff_source.to_string(),
             translation_mode: self.config.translation_mode,
             learning_target_lang: active_target,
             target_language_focused: self.target_language_focused,
@@ -1913,6 +2095,10 @@ impl ImeRuntime {
 
     pub fn update_config(&mut self, mut new_cfg: AppConfig) {
         new_cfg.candidates_per_page = new_cfg.candidates_per_page.clamp(3, 9);
+        new_cfg.normalize_dict_source_urls();
+        if new_cfg.dict_last_sync_secs == 0 && self.config.dict_last_sync_secs > 0 {
+            new_cfg.dict_last_sync_secs = self.config.dict_last_sync_secs;
+        }
         let disabling_english_mode = !new_cfg.enable_english_mode;
         if disabling_english_mode {
             new_cfg.input_mode = InputMode::Chinese;
@@ -1921,6 +2107,9 @@ impl ImeRuntime {
         let should_reset_en_preedit = !self.preedit.is_empty()
             && ((disabling_english_mode && self.config.input_mode == InputMode::English)
                 || (new_cfg.input_mode == InputMode::English && !new_cfg.enable_english_candidates));
+        if let Ok(mut live) = self.live_sync_settings.lock() {
+            *live = LiveSyncSettings::from_config(&new_cfg);
+        }
         self.config = new_cfg;
         if should_reset_en_preedit {
             self.reset_composition();
@@ -2057,6 +2246,9 @@ impl ImeRuntime {
                 && ((!new_cfg.enable_english_mode && live_input_mode == InputMode::English)
                     || (new_cfg.input_mode == InputMode::English
                         && !new_cfg.enable_english_candidates));
+            if let Ok(mut live) = self.live_sync_settings.lock() {
+                *live = LiveSyncSettings::from_config(&new_cfg);
+            }
             self.config = new_cfg;
             if should_reset_preedit {
                 self.reset_composition();
@@ -2090,17 +2282,22 @@ impl ImeRuntime {
             self.clipboard_items = loaded.clipboard_items;
         }
 
-        // If the Preferences process synced newer official dictionaries, hydrate them off-thread
+        // If the Preferences process synced newer dictionaries, hydrate all sources off-thread
         if self.config.dict_last_sync_secs > prev_sync_secs {
             let pending = Arc::clone(&self.pending_lexicon);
+            let pending_ready = Arc::clone(&self.pending_lexicon_ready);
             let status_msg = Arc::clone(&self.sync_status_message);
             self.tokio_rt.spawn(async move {
-                let (g_path, c_path) = resolve_dictionary_paths();
-                if g_path.is_some() || c_path.is_some() {
+                let resolved = resolve_all_dictionary_paths();
+                if resolved.google_path.is_some()
+                    || resolved.cedict_path.is_some()
+                    || resolved.community_path.is_some()
+                {
                     let lex = tokio::task::spawn_blocking(move || {
-                        StaticLexicon::load_with_external_dicts(
-                            g_path.as_deref(),
-                            c_path.as_deref(),
+                        StaticLexicon::load_with_all_dicts(
+                            resolved.google_path.as_deref(),
+                            resolved.cedict_path.as_deref(),
+                            resolved.community_path.as_deref(),
                         )
                     })
                     .await;
@@ -2109,6 +2306,7 @@ impl ImeRuntime {
                         let bi_count = loaded_lex.zh_to_en.len();
                         if let Ok(mut slot) = pending.lock() {
                             *slot = Some((loaded_lex, None));
+                            pending_ready.store(true, Ordering::Release);
                         }
                         if let Ok(mut s) = status_msg.lock() {
                             *s = format!("已同步 {} 拼音词条 · {} 双语词条", count, bi_count);
@@ -3101,5 +3299,508 @@ mod tests {
             snap_sp_fr.translation_preview.unwrap().primary_translation,
             "musique"
         );
+    }
+
+    #[test]
+    fn fuzzy_virtual_syllable_display_preedit_spaces_cleanly_in_session() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.fuzzy_pinyin.eng_ong = true;
+        cfg.fuzzy_pinyin.r_l = true;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        for (raw, expected_display) in [
+            ("fongkuang", "fong kuang"),
+            ("suaige", "suai ge"),
+            ("lenlei", "len lei"),
+        ] {
+            rt.reset_composition();
+            for ch in raw.chars() {
+                rt.handle_key(&key_char(&ch.to_string()));
+            }
+            assert_eq!(rt.snapshot().display_preedit, expected_display);
+        }
+    }
+
+    #[test]
+    fn fuzzy_polyphone_reading_disambiguation_partial_commit_and_custom_mapping_session_work() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.learning_target_lang = "en".to_string();
+        cfg.fuzzy_pinyin.l_n = true;
+        cfg.fuzzy_pinyin.r_y = true;
+        cfg.fuzzy_pinyin.eng_ong = true;
+        cfg.fuzzy_pinyin.custom_rules = llime_engine::parse_custom_fuzzy_rules_text(
+            "fong->feng # one-way dialect\n^k>q # one-way initial",
+        );
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // 1. JSON config roundtrip preserves all 31 booleans + custom_rules
+        let cfg_json = serde_json::to_string(&rt.config).unwrap();
+        let decoded_cfg: AppConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert!(decoded_cfg.fuzzy_pinyin.r_y);
+        assert!(decoded_cfg.fuzzy_pinyin.eng_ong);
+        assert_eq!(decoded_cfg.fuzzy_pinyin.custom_rules.len(), 2);
+        assert!(!decoded_cfg.fuzzy_pinyin.custom_rules[0].bidirectional);
+
+        // Helper: navigate candidate bar until `target_word` is highlighted
+        let select_word = |rt: &mut ImeRuntime, target_word: &str| {
+            for _ in 0..40 {
+                let s = rt.snapshot();
+                if s.candidates
+                    .get(s.selected_index)
+                    .map(|c| c.text == target_word)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let before_page = s.page;
+                let before_sel = s.selected_index;
+                rt.handle_key(&key_special("Right", false, false));
+                let after = rt.snapshot();
+                if after.selected_index == before_sel && after.page == before_page {
+                    rt.handle_key(&key_char("="));
+                }
+            }
+            panic!("could not locate '{}' in fuzzy session candidates", target_word);
+        };
+
+        // 2. Fuzzy polyphone `ne` (via `l <-> n` -> `le`) -> `乐` MUST keep reading `le` (`happy`), NEVER `yue` (`music`)!
+        for ch in "ne".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "乐");
+        let snap_ne = rt.snapshot();
+        assert_eq!(snap_ne.selected_candidate_reading, "le");
+        assert_eq!(
+            snap_ne.translation_preview.expect("乐(le) via ne").primary_translation,
+            "happy"
+        );
+        rt.reset_composition();
+
+        // 3. Fuzzy polyphone `rue` (via `r <-> y` -> `yue`) -> `乐` MUST keep reading `yue` (`music`), NEVER `le` (`happy`)!
+        for ch in "rue".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "乐");
+        let snap_rue = rt.snapshot();
+        assert_eq!(snap_rue.selected_candidate_reading, "yue");
+        assert_eq!(
+            snap_rue.translation_preview.expect("乐(yue) via rue").primary_translation,
+            "music"
+        );
+        rt.reset_composition();
+
+        // 4. Partial prefix commit on a length-changing fuzzy phrase (`zongguoxuexi`: `zongguo` 7B -> `中国` `zhongguo` 8B)
+        //    must slice raw `preedit` by the typed 7 bytes (`zongguo`), leaving `"xuexi"` cleanly!
+        for ch in "zongguoxuexi".chars() {
+            rt.handle_key(&key_char(&ch.to_string()));
+        }
+        select_word(&mut rt, "中国");
+        let partial = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(partial.commit_text.as_deref(), Some("中国"));
+        assert_eq!(partial.snapshot.preedit, "xuexi");
+        assert_eq!(partial.snapshot.candidates[0].text, "学习");
+        let final_commit = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(final_commit.commit_text.as_deref(), Some("学习"));
+    }
+
+    fn key_typed_char(ch: char) -> KeyEvent {
+        let s = ch.to_string();
+        KeyEvent {
+            key: s.clone(),
+            text: s,
+            shift: ch.is_ascii_uppercase(),
+            ctrl: false,
+            alt: false,
+            cmd: false,
+            is_modifier_tap: false,
+        }
+    }
+
+    #[test]
+    fn chinese_mode_uppercase_mixed_case_capture_commit_and_bzhan_work() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // 1. Shift+B, o, o, k in Chinese mode captures uppercase into preedit ("Book"), NEVER dumping 'B'!
+        for ch in "Book".chars() {
+            let r = rt.handle_key(&key_typed_char(ch));
+            assert!(r.handled, "keystroke {:?} must be captured in Chinese mode", ch);
+            assert!(r.commit_text.is_none());
+        }
+        let s_book = rt.snapshot();
+        assert_eq!(s_book.preedit, "Book");
+        assert_eq!(s_book.display_preedit, "Book");
+        assert_eq!(s_book.candidates[0].text, "Book");
+
+        // Space commits #1 ("Book")
+        let r_space = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(r_space.commit_text.as_deref(), Some("Book"));
+        assert!(r_space.snapshot.preedit.is_empty());
+
+        // Enter commits exact raw preedit ("Book")
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        let r_enter = rt.handle_key(&key_special("Return", false, false));
+        assert_eq!(r_enter.commit_text.as_deref(), Some("Book"));
+        assert!(r_enter.snapshot.preedit.is_empty());
+
+        // Digit 1..9 selects exact capitalized completion candidate
+        for ch in "Boo".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        let first_completion = rt.snapshot().candidates[0].text.clone();
+        assert!(first_completion.starts_with("Boo"));
+        let r_digit1 = rt.handle_key(&key_char("1"));
+        assert_eq!(r_digit1.commit_text.as_deref(), Some(first_completion.as_str()));
+
+        // 2. Mixed-case / acronym identifiers (`iPhone`, `GitHub`, `API`) preserve exact case at #1
+        for (word, expected_ipa) in [
+            ("iPhone", "/ˈaɪˌfoʊn/"),
+            ("GitHub", "/ˈɡɪtˌhʌb/"),
+            ("API", "/ˌeɪpiːˈaɪ/"),
+        ] {
+            for ch in word.chars() {
+                let r = rt.handle_key(&key_typed_char(ch));
+                assert!(r.handled);
+            }
+            let snap = rt.snapshot();
+            assert_eq!(snap.preedit, word);
+            assert_eq!(snap.display_preedit, word);
+            assert_eq!(snap.candidates[0].text, word);
+            if let Some(ref prev) = snap.translation_preview {
+                assert_eq!(prev.ipa, expected_ipa);
+            }
+            let r_c = rt.handle_key(&key_special("Space", false, false));
+            assert_eq!(r_c.commit_text.as_deref(), Some(word));
+        }
+
+        // 3. Mixed Latin-Hanzi Chinese lexicon entry `Bzhan` -> `B站`
+        for ch in "Bzhan".chars() {
+            let r = rt.handle_key(&key_typed_char(ch));
+            assert!(r.handled);
+        }
+        let s_bzhan = rt.snapshot();
+        assert_eq!(s_bzhan.preedit, "Bzhan");
+        assert!(
+            s_bzhan.candidates.iter().any(|c| c.text == "B站"),
+            "expected B站 in candidates for Bzhan, got {:?}",
+            s_bzhan.candidates
+        );
+        if s_bzhan.candidates[0].text == "B站" {
+            assert_eq!(s_bzhan.source_lang, "zh-CN");
+            assert_eq!(s_bzhan.learning_target_lang, "en");
+            let r_bz = rt.handle_key(&key_special("Space", false, false));
+            assert_eq!(r_bz.commit_text.as_deref(), Some("B站"));
+        } else {
+            let idx = s_bzhan
+                .candidates
+                .iter()
+                .position(|c| c.text == "B站")
+                .unwrap();
+            let r_bz = rt.select_candidate_by_index(idx);
+            assert_eq!(r_bz.commit_text.as_deref(), Some("B站"));
+        }
+
+        // 4. Case-insensitive partial prefix commit preserves exact case on remaining suffix (`ZhongguoGitHub` -> `中国` + `GitHub`)
+        rt.preedit = "ZhongguoGitHub".to_string();
+        rt.preedit_cursor = rt.preedit.len();
+        rt.source_candidates = vec![Candidate {
+            text: "中国".to_string(),
+            pinyin: "zhongguo".to_string(),
+            reading_pinyin: "zhongguo".to_string(),
+            score: 50.0,
+            kind: CandidateKind::Chinese,
+            bilingual: None,
+        }];
+        rt.selected_source_idx = 0;
+        let partial_commit = rt.take_selected_commit_text();
+        assert_eq!(partial_commit.as_deref(), Some("中国"));
+        assert_eq!(rt.preedit, "GitHub");
+        assert_eq!(rt.snapshot().candidates[0].text, "GitHub");
+        let rem_commit = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(rem_commit.commit_text.as_deref(), Some("GitHub"));
+    }
+
+    #[test]
+    fn chinese_mode_lowercase_english_xiaohe_shuangpin_and_mixed_toggle_work() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        let select_word = |rt: &mut ImeRuntime, target_word: &str| {
+            for _ in 0..30 {
+                let s = rt.snapshot();
+                if s.candidates
+                    .get(s.selected_index)
+                    .map(|c| c.text == target_word)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let before_page = s.page;
+                let before_sel = s.selected_index;
+                rt.handle_key(&key_special("Right", false, false));
+                let after = rt.snapshot();
+                if after.selected_index == before_sel && after.page == before_page {
+                    rt.handle_key(&key_char("="));
+                }
+            }
+            panic!("could not locate '{}' in Chinese session candidates", target_word);
+        };
+
+        // 1. Lowercase `book` & `hello` in Full Pinyin Chinese mode surface English candidates + bidirectional preview
+        for ch in "book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        select_word(&mut rt, "book");
+        let sb = rt.snapshot();
+        assert_eq!(sb.source_lang, "en");
+        assert_eq!(sb.learning_target_lang, "zh-CN");
+        assert_eq!(
+            sb.translation_preview.as_ref().unwrap().primary_translation,
+            "书"
+        );
+        assert_eq!(sb.translation_preview.as_ref().unwrap().ipa, "/bʊk/");
+        let r_book = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(r_book.commit_text.as_deref(), Some("book"));
+
+        for ch in "hello".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        select_word(&mut rt, "hello");
+        let sh = rt.snapshot();
+        assert_eq!(sh.source_lang, "en");
+        assert_eq!(sh.learning_target_lang, "zh-CN");
+        assert_eq!(
+            sh.translation_preview.as_ref().unwrap().primary_translation,
+            "你好"
+        );
+        let hello_ipa = &sh.translation_preview.as_ref().unwrap().ipa;
+        assert!(
+            hello_ipa.starts_with('/') && hello_ipa.ends_with("loʊ/"),
+            "expected English IPA for hello, got {:?}",
+            hello_ipa
+        );
+        let r_hello = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(r_hello.commit_text.as_deref(), Some("hello"));
+
+        // 2. Xiaohe Shuangpin `Book` & `book`
+        let mut xh_cfg = rt.config.clone();
+        xh_cfg.pinyin_scheme = PinyinScheme::Xiaohe;
+        rt.update_config(xh_cfg);
+
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        let s_xh_cap = rt.snapshot();
+        assert_eq!(s_xh_cap.preedit, "Book");
+        assert_eq!(s_xh_cap.display_preedit, "Book");
+        assert_eq!(s_xh_cap.candidates[0].text, "Book");
+        assert_eq!(
+            s_xh_cap
+                .translation_preview
+                .as_ref()
+                .unwrap()
+                .primary_translation,
+            "书"
+        );
+        assert_eq!(s_xh_cap.translation_preview.as_ref().unwrap().ipa, "/bʊk/");
+        assert_eq!(
+            rt.handle_key(&key_special("Space", false, false))
+                .commit_text
+                .as_deref(),
+            Some("Book")
+        );
+
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        assert_eq!(
+            rt.handle_key(&key_special("Return", false, false))
+                .commit_text
+                .as_deref(),
+            Some("Book")
+        );
+
+        for ch in "book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        select_word(&mut rt, "book");
+        let s_xh_low = rt.snapshot();
+        assert_eq!(s_xh_low.source_lang, "en");
+        assert_eq!(
+            s_xh_low
+                .translation_preview
+                .as_ref()
+                .unwrap()
+                .primary_translation,
+            "书"
+        );
+        assert_eq!(
+            rt.handle_key(&key_special("Space", false, false))
+                .commit_text
+                .as_deref(),
+            Some("book")
+        );
+
+        // 3. Disabling `enable_chinese_mixed_english` suppresses mixed English completions while Enter keeps raw preedit
+        let mut off_cfg = rt.config.clone();
+        off_cfg.pinyin_scheme = PinyinScheme::FullPinyin;
+        off_cfg.enable_chinese_mixed_english = false;
+        rt.update_config(off_cfg);
+
+        for ch in "hello".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        assert!(
+            !rt.snapshot().candidates.iter().any(|c| c.text == "hello"),
+            "mixed English completions must be disabled when enable_chinese_mixed_english is false"
+        );
+        rt.reset_composition();
+
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        assert_eq!(
+            rt.handle_key(&key_special("Return", false, false))
+                .commit_text
+                .as_deref(),
+            Some("Book")
+        );
+    }
+
+    #[test]
+    fn chinese_mode_english_candidate_bidirectional_preview_tab_and_vocab_bookmark_work() {
+        let mut cfg = AppConfig::default();
+        cfg.network_enabled = false;
+        cfg.learning_target_lang = "en".to_string();
+        cfg.english_target_lang = "zh-CN".to_string();
+        let mut rt = ImeRuntime::new_in_memory(cfg);
+
+        // 1. Highlighting `Book` in Chinese mode resolves ("en", "zh-CN") + `/bʊk/` + `书 / 预订`
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        let s = rt.snapshot();
+        assert_eq!(s.candidates[0].text, "Book");
+        assert_eq!(s.source_lang, "en");
+        assert_eq!(s.learning_target_lang, "zh-CN");
+        assert_eq!(s.selected_translation_query, "Book");
+        assert_eq!(s.selected_translation_query_lang, "en");
+        assert_eq!(s.translation_status, "ready");
+        let prev = s.translation_preview.as_ref().expect("Book preview");
+        assert_eq!(prev.primary_translation, "书");
+        assert!(prev.all_translations.iter().any(|t| t == "预订"));
+        assert_eq!(prev.ipa, "/bʊk/");
+
+        // 2. Shift+Tab bookmarks `Book -> 书` under ("en", "zh-CN")
+        let r_bm = rt.handle_key(&key_special("Tab", true, false));
+        assert!(r_bm.snapshot.is_current_in_vocab);
+        assert!(r_bm.snapshot.candidates[0].is_in_vocab);
+        rt.storage.flush();
+        let vocab = rt.list_vocab();
+        assert_eq!(vocab.len(), 1);
+        assert_eq!(vocab[0].source_word, "Book");
+        assert_eq!(vocab[0].target_word, "书");
+        assert_eq!(vocab[0].source_lang, "en");
+        assert_eq!(vocab[0].target_lang, "zh-CN");
+        assert_eq!(vocab[0].ipa, "/bʊk/");
+
+        // Shift+Tab again removes bookmark cleanly
+        let r_unbm = rt.handle_key(&key_special("Tab", true, false));
+        assert!(!r_unbm.snapshot.is_current_in_vocab);
+        assert!(!r_unbm.snapshot.candidates[0].is_in_vocab);
+        rt.storage.flush();
+        assert!(rt.list_vocab().is_empty());
+
+        // 3. Tab switches to Chinese target translations ("书", "预订"); Space commits "书" & triggers auto-vocab
+        rt.config.enable_vocab_book = true;
+        let r_tab = rt.handle_key(&key_special("Tab", false, false));
+        assert!(r_tab.snapshot.target_language_focused);
+        assert!(r_tab.snapshot.show_learning_card);
+        assert_eq!(r_tab.snapshot.candidates[0].text, "书");
+        assert!(!r_tab.snapshot.candidates[0].annotation.is_empty());
+
+        let r_commit_zh = rt.handle_key(&key_special("Space", false, false));
+        assert_eq!(r_commit_zh.commit_text.as_deref(), Some("书"));
+        rt.storage.flush();
+        let auto_vocab = rt.list_vocab();
+        assert_eq!(auto_vocab.len(), 1);
+        assert_eq!(auto_vocab[0].source_word, "Book");
+        assert_eq!(auto_vocab[0].target_word, "书");
+        assert_eq!(auto_vocab[0].source_lang, "en");
+        assert_eq!(auto_vocab[0].target_lang, "zh-CN");
+
+        // 4. Effective target fallback: if `english_target_lang` is "none", falls back to `zh-CN` when learning "en", or to foreign `learning_target_lang` (e.g. "ja")
+        let mut fallback_zh_cfg = rt.config.clone();
+        fallback_zh_cfg.enable_vocab_book = false;
+        fallback_zh_cfg.english_target_lang = "none".to_string();
+        fallback_zh_cfg.learning_target_lang = "en".to_string();
+        rt.update_config(fallback_zh_cfg);
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        assert_eq!(rt.snapshot().learning_target_lang, "zh-CN");
+        assert_eq!(
+            rt.snapshot()
+                .translation_preview
+                .as_ref()
+                .unwrap()
+                .primary_translation,
+            "书"
+        );
+        rt.reset_composition();
+
+        let mut fallback_ja_cfg = rt.config.clone();
+        fallback_ja_cfg.english_target_lang = "none".to_string();
+        fallback_ja_cfg.learning_target_lang = "ja".to_string();
+        rt.update_config(fallback_ja_cfg);
+        for ch in "Book".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        let s_ja = rt.snapshot();
+        assert_eq!(s_ja.source_lang, "en");
+        assert_eq!(s_ja.learning_target_lang, "ja");
+        assert_eq!(s_ja.translation_status, "offline_not_found");
+        rt.reset_composition();
+
+        // 5. External offline neural injection & online async direction ("en" -> "zh-CN") for unindexed English words in Chinese mode
+        let mut restore_cfg = rt.config.clone();
+        restore_cfg.english_target_lang = "zh-CN".to_string();
+        restore_cfg.learning_target_lang = "en".to_string();
+        rt.update_config(restore_cfg);
+
+        for ch in "Twist".chars() {
+            rt.handle_key(&key_typed_char(ch));
+        }
+        let inj = rt.inject_external_translation(
+            "Twist",
+            "en",
+            "zh-CN",
+            "扭转",
+            "apple-offline-neural",
+        );
+        assert_eq!(inj.translation_status, "ready");
+        let inj_prev = inj.translation_preview.expect("injected Twist preview");
+        assert_eq!(inj_prev.primary_translation, "扭转");
+        assert_eq!(inj_prev.ipa, "/twɪst/");
+        rt.reset_composition();
+
+        let mut online_cfg = AppConfig::default();
+        online_cfg.network_enabled = true;
+        let mut rt_online = ImeRuntime::new_in_memory(online_cfg);
+        for ch in "Xylophonist".chars() {
+            rt_online.handle_key(&key_typed_char(ch));
+        }
+        let s_loading = rt_online.snapshot();
+        assert_eq!(s_loading.source_lang, "en");
+        assert_eq!(s_loading.learning_target_lang, "zh-CN");
+        assert_eq!(s_loading.selected_translation_query_lang, "en");
+        assert_eq!(s_loading.translation_status, "loading");
+        rt_online.reset_composition();
     }
 }
