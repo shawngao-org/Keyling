@@ -470,7 +470,7 @@ impl LanguageEngine {
             } else {
                 joined.clone()
             };
-            return self
+            let mut out: Vec<Candidate> = self
                 .stroke
                 .query(&stroke_query, &self.lexicon.word_freq, limit)
                 .into_iter()
@@ -486,6 +486,45 @@ impl LanguageEngine {
                     }
                 })
                 .collect();
+
+            // If `u...` did not match any stroke or radical split (e.g. user typed `ui`, `url`, `uuid`, `usb`, `user`),
+            // surface matching English completions + raw input so the candidate bar is NEVER empty!
+            if out.is_empty() {
+                let raw_trimmed = raw_input.trim();
+                let mut seen = HashSet::new();
+                seen.insert(raw_trimmed.to_string());
+                out.push(Candidate {
+                    text: raw_trimmed.to_string(),
+                    pinyin: joined.clone(),
+                    reading_pinyin: String::new(),
+                    score: 30.0,
+                    kind: CandidateKind::English,
+                    bilingual: self.lexicon.en_to_zh.get(&joined).cloned(),
+                });
+                for (en_key, freqs) in self.lexicon.english_dat.prefix_search(&joined, 6) {
+                    let bi = self.lexicon.en_to_zh.get(&en_key).cloned();
+                    let display = bi
+                        .as_ref()
+                        .map(|b| b.source_word.clone())
+                        .unwrap_or_else(|| en_key.clone());
+                    if seen.insert(display.clone()) {
+                        let freq_bonus = freqs
+                            .first()
+                            .map(|&f| (f as f64 + 1.0).ln() * 0.4)
+                            .unwrap_or(1.0);
+                        out.push(Candidate {
+                            text: display,
+                            pinyin: joined.clone(),
+                            reading_pinyin: String::new(),
+                            score: 20.0 + freq_bonus,
+                            kind: CandidateKind::English,
+                            bilingual: bi,
+                        });
+                    }
+                }
+                out.truncate(limit);
+            }
+            return out;
         }
 
         if scheme.is_shuangpin() {
@@ -1076,6 +1115,23 @@ impl LanguageEngine {
             }
         }
 
+        if scored.is_empty() {
+            let raw_trimmed = raw_input.trim();
+            if !raw_trimmed.is_empty() {
+                scored.insert(
+                    raw_trimmed.to_string(),
+                    Candidate {
+                        text: raw_trimmed.to_string(),
+                        pinyin: joined.clone(),
+                        reading_pinyin: String::new(),
+                        score: 25.0,
+                        kind: CandidateKind::English,
+                        bilingual: self.lexicon.en_to_zh.get(&joined).cloned(),
+                    },
+                );
+            }
+        }
+
         let mut list: Vec<Candidate> = scored.into_values().collect();
         list.sort_by(|a, b| {
             b.score
@@ -1518,6 +1574,20 @@ impl LanguageEngine {
                         .or_insert(cand);
                 }
             }
+        }
+
+        if scored.is_empty() && !cleaned.is_empty() {
+            scored.insert(
+                cleaned.to_string(),
+                Candidate {
+                    text: cleaned.to_string(),
+                    pinyin: joined.to_string(),
+                    reading_pinyin: String::new(),
+                    score: 25.0,
+                    kind: CandidateKind::English,
+                    bilingual: self.lexicon.en_to_zh.get(joined).cloned(),
+                },
+            );
         }
 
         let mut list: Vec<Candidate> = scored.into_values().collect();
@@ -3509,5 +3579,33 @@ mod tests {
         let dq_hang = engine.disambiguate_zh_query("行", Some("hang"));
         assert_eq!(dq_hang.nmt_query_text, "行业");
         assert!(dq_hang.ai_reading_hint.contains("háng"));
+    }
+
+    #[test]
+    fn non_pinyin_and_unmatched_u_inputs_never_return_empty_candidates() {
+        let engine = LanguageEngine::with_mock_data();
+        let fuzzy = FuzzyPinyinConfig::default();
+        for probe in ["i", "v", "vv", "ii", "ui", "url", "uuid", "usb", "user", "uxyz"] {
+            let qp = engine.query_chinese(probe, &fuzzy, None, 1_000, 12);
+            assert!(
+                !qp.is_empty(),
+                "Full Pinyin query '{}' must never return empty candidates",
+                probe
+            );
+            let sp = engine.query_chinese_with_scheme(
+                probe,
+                PinyinScheme::Xiaohe,
+                true,
+                &fuzzy,
+                None,
+                1_000,
+                12,
+            );
+            assert!(
+                !sp.is_empty(),
+                "Shuangpin query '{}' must never return empty candidates",
+                probe
+            );
+        }
     }
 }
