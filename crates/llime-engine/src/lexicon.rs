@@ -137,6 +137,8 @@ pub struct StaticLexicon {
     pub zh_to_pinyin: Arc<HashMap<String, String>>,
     /// English word frequency map (for ranking English mode candidates cleanly).
     pub en_word_freq: HashMap<String, u32>,
+    /// Lexicographically sorted curated English core `(lowercase_word, freq)` pairs for O(log N) top-K prefix search.
+    en_core_sorted: Vec<(String, u32)>,
     /// Compact interned word -> u32 ID table for zero-allocation O(1) Viterbi bigram lookups.
     pub word_to_id: HashMap<String, u32>,
     /// Packed `((prev_id as u64) << 32) | (next_id as u64)` -> statistical bigram weight (`f32`).
@@ -158,21 +160,32 @@ impl StaticLexicon {
             None,
             None,
             None,
+            None,
         )
     }
 
     /// Load full production lexicon combining:
     /// 1. Curated bilingual Mock + Modern 2020s CS/AI/Everyday lexicon
     /// 2. Official Google AOSP PinyinIME 65,105-word dictionary (plain or .gz)
-    /// 3. Embedded 230,000+ calibrated Simplified Chinese extended lexicon (8,105 standard chars, idioms, THUOCL Sogou domains, Jieba, phrase-pinyin)
-    /// 4. Embedded 80,000+ statistical Chinese word-level Bigram Language Model
-    /// 5. Official MDBG CC-CEDICT 125k bilingual dictionary (plain or .gz)
+    /// 3. Embedded 360,000+ calibrated Simplified Chinese extended lexicon (Rime Wanxiang CC-BY-4.0, 8,105 standard chars, THUOCL Sogou domains, Jieba, phrase-pinyin)
+    /// 4. Optional periodically synced multi-source community lexicon (`community_synced_lexicon.tsv.gz` + custom `.dict.yaml`/`.tsv`)
+    /// 5. Embedded 130,000+ statistical & phrase-transition Chinese Bigram Language Model
+    /// 6. Official MDBG CC-CEDICT 125k bilingual dictionary (plain or .gz)
     pub fn load_with_external_dicts(
         google_pinyin_path: Option<&Path>,
         cedict_path: Option<&Path>,
     ) -> Self {
+        Self::load_with_all_dicts(google_pinyin_path, cedict_path, None)
+    }
+
+    pub fn load_with_all_dicts(
+        google_pinyin_path: Option<&Path>,
+        cedict_path: Option<&Path>,
+        community_synced_path: Option<&Path>,
+    ) -> Self {
         let google_txt = google_pinyin_path.and_then(read_text_or_gz);
         let cedict_txt = cedict_path.and_then(read_text_or_gz);
+        let community_txt = community_synced_path.and_then(read_text_or_gz);
         let ext_lex_txt = decompress_gz_bytes(ZH_LEXICON_EXT_TSV_GZ);
         let ext_bg_txt = decompress_gz_bytes(ZH_BIGRAMS_TSV_GZ);
         Self::build_lexicon_internal(
@@ -183,12 +196,13 @@ impl StaticLexicon {
             google_txt.as_deref(),
             cedict_txt.as_deref(),
             ext_lex_txt.as_deref(),
+            community_txt.as_deref(),
             ext_bg_txt.as_deref(),
         )
     }
 
     pub fn from_tsv(lexicon_tsv: &str, bigrams_tsv: &str) -> Self {
-        Self::build_lexicon_internal(lexicon_tsv, None, "", bigrams_tsv, None, None, None, None)
+        Self::build_lexicon_internal(lexicon_tsv, None, "", bigrams_tsv, None, None, None, None, None)
     }
 
     pub fn from_tsv_with_base_chars(
@@ -201,6 +215,7 @@ impl StaticLexicon {
             None,
             base_chars_tsv,
             bigrams_tsv,
+            None,
             None,
             None,
             None,
@@ -222,6 +237,7 @@ impl StaticLexicon {
             bigrams_tsv,
             google_pinyin_txt,
             cedict_txt,
+            None,
             None,
             None,
         )
@@ -480,6 +496,7 @@ impl StaticLexicon {
         google_pinyin_txt: Option<&str>,
         cedict_txt: Option<&str>,
         ext_lexicon_txt: Option<&str>,
+        community_synced_txt: Option<&str>,
         ext_bigrams_txt: Option<&str>,
     ) -> Self {
         let mut entries = Vec::new();
@@ -680,32 +697,13 @@ impl StaticLexicon {
             }
         }
 
-        // 2b. Extended 230k+ calibrated Simplified Chinese lexicon (8,105 standard chars, idioms,
-        //     THUOCL Sogou 11-domain vocabulary, Jieba, phrase-pinyin, & 2020s modernized frequencies)
-        if let Some(ext_txt) = ext_lexicon_txt {
-            for line in ext_txt.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                let mut cols = trimmed.split('\t');
-                let Some(word_raw) = cols.next() else { continue };
-                let Some(py_raw) = cols.next() else { continue };
-                let Some(freq_raw) = cols.next() else { continue };
-                let freq: u32 = freq_raw.parse().unwrap_or(140).max(10);
-                let syls: Vec<String> = py_raw
-                    .split('\'')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-                    .collect();
-                if syls.is_empty() {
-                    continue;
-                }
+        // 2b. Extended 360k+ calibrated Simplified Chinese lexicon + optional periodically synced community lexicon
+        for source_txt in [ext_lexicon_txt, community_synced_txt].into_iter().flatten() {
+            for (word, syls, freq) in parse_universal_chinese_lexicon_lines(source_txt, 1.0, 140) {
                 let pinyin_joined = syls.concat();
-                if !pinyin_joined.is_ascii() {
+                if pinyin_joined.is_empty() || !pinyin_joined.is_ascii() {
                     continue;
                 }
-                let word = word_raw.to_string();
                 let key = (word.clone(), pinyin_joined.clone());
                 if let Some(&existing_idx) = entry_index_by_key.get(&key) {
                     if freq > entries[existing_idx].freq {
@@ -1051,7 +1049,8 @@ impl StaticLexicon {
 
         // Build compact English DAT combining curated English core words + bilingual glosses
         // (sorted by English frequency descending so top everyday English words appear first!)
-        let mut english_map: HashMap<String, u32> = HashMap::new();
+        let mut english_map: HashMap<String, u32> =
+            HashMap::with_capacity(en_word_freq.len() + en_to_zh.len());
         for (k, &f) in &en_word_freq {
             english_map.insert(k.clone(), f);
         }
@@ -1061,7 +1060,9 @@ impl StaticLexicon {
                 && en_key.len() <= 24
                 && en_key.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-' || b == b'\'')
             {
-                english_map.entry(en_key.clone()).or_insert(40_000);
+                english_map
+                    .entry(en_key.clone())
+                    .or_insert_with(|| calibrate_fallback_english_freq(en_key));
             }
         }
         let mut english_sorted: Vec<(String, u32)> = english_map.into_iter().collect();
@@ -1069,6 +1070,9 @@ impl StaticLexicon {
         let english_dat = DoubleArrayTrie::build(
             english_sorted.iter().map(|(k, f)| (k.as_str(), *f)),
         );
+        let mut en_core_sorted: Vec<(String, u32)> =
+            en_word_freq.iter().map(|(k, &f)| (k.clone(), f)).collect();
+        en_core_sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
         // Build compact interned word -> u32 ID table & packed u64 statistical Bigram Language Model
         // (Zero heap allocations during Viterbi decoding; ~10x smaller memory footprint than `(String, String)` keys!)
@@ -1227,6 +1231,7 @@ impl StaticLexicon {
             en_to_zh,
             zh_to_pinyin: Arc::new(zh_to_pinyin),
             en_word_freq,
+            en_core_sorted,
             word_to_id,
             packed_bigrams,
             word_freq,
@@ -1238,6 +1243,53 @@ impl StaticLexicon {
     /// via greedy longest-match segmentation in <5us (e.g. "我能说什么" -> "wǒ néng shuō shén me").
     pub fn chinese_to_pinyin(&self, text: &str) -> String {
         chinese_to_pinyin_from_map(&self.zh_to_pinyin, text)
+    }
+
+    /// Fast (<1 µs) frequency-ranked English prefix lookup combining curated `english_core`
+    /// (via O(log N) binary search so alphabetical CC-CEDICT entries never crowd out high-frequency
+    /// everyday words like `"bo" -> "book"`, `"app" -> "apple"`, `"git" -> "GitHub"`)
+    /// with calibrated CC-CEDICT `english_dat` fallback.
+    pub fn top_english_prefixes(&self, prefix: &str, limit: usize) -> Vec<(String, u32)> {
+        if prefix.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut candidates: Vec<(String, u32)> = Vec::with_capacity(limit * 2);
+        let start = self
+            .en_core_sorted
+            .partition_point(|(w, _)| w.as_str() < prefix);
+        for (w, freq) in &self.en_core_sorted[start..] {
+            if !w.starts_with(prefix) {
+                break;
+            }
+            candidates.push((w.clone(), *freq));
+        }
+
+        if !candidates.iter().any(|(w, _)| w == prefix) {
+            if let Some(&f) = self.english_dat.exact_match(prefix).first() {
+                candidates.push((prefix.to_string(), f));
+            }
+        }
+        if candidates.len() < limit * 2 {
+            let dat_cap = (limit * 6).clamp(32, 192);
+            for (en_key, freqs) in self.english_dat.prefix_search(prefix, dat_cap) {
+                if !candidates.iter().any(|(w, _)| w == &en_key) {
+                    let f = freqs.first().copied().unwrap_or(25_000);
+                    candidates.push((en_key, f));
+                }
+            }
+        }
+
+        candidates.sort_unstable_by(|a, b| {
+            let a_exact = a.0 == prefix;
+            let b_exact = b.0 == prefix;
+            b_exact
+                .cmp(&a_exact)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.0.len().cmp(&b.0.len()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        candidates.truncate(limit);
+        candidates
     }
 }
 
@@ -1852,11 +1904,174 @@ fn parse_idiomatic_phrases_into(
     }
 }
 
+/// Calibrate fallback English frequency (`15_500..=34_050`) for CC-CEDICT `en_to_zh` keys
+/// not present in `english_core.tsv` (`52_000..99_950`), so shorter clean pure-alpha words
+/// naturally outrank obscure long or hyphenated words without flat ties.
+fn calibrate_fallback_english_freq(en_key: &str) -> u32 {
+    let len = en_key.len();
+    let is_pure_alpha = en_key.bytes().all(|b| b.is_ascii_alphabetic());
+    if is_pure_alpha {
+        match len {
+            0 | 1 => 24_000,
+            2 => 28_000,
+            3..=9 => 36_000 - (len as u32) * 650,
+            _ => 29_500u32
+                .saturating_sub(((len - 9) as u32) * 700)
+                .max(19_000),
+        }
+    } else {
+        25_000u32
+            .saturating_sub((len as u32) * 450)
+            .clamp(15_500, 23_500)
+    }
+}
+
+/// Built-in canonical tech/brand casing & core English inflections seed.
+/// Overridden/enriched by `data/english_core.tsv` while guaranteeing canonical brand casing
+/// (`iPhone`, `macOS`, `GitHub`, `ChatGPT`, `TypeScript`, `VSCode`, `API`, `Docker`, `Ubuntu`, ...)
+/// even in minimal or custom TSV lexicon builds.
+const BUILTIN_ENGLISH_BRAND_AND_CORE_SEEDS: &[(&str, u32, &str, &str)] = &[
+    ("books", 86_500, "书籍|书本", "n."),
+    ("booking", 84_500, "预订|预约", "n./v."),
+    ("bookmark", 83_000, "书签|收藏", "n./v."),
+    ("iPhone", 90_500, "苹果手机|iPhone", "n."),
+    ("iPad", 86_000, "苹果平板|iPad", "n."),
+    ("iOS", 87_000, "苹果移动操作系统", "n."),
+    ("macOS", 89_500, "苹果桌面操作系统", "n."),
+    ("MacBook", 88_000, "苹果笔记本电脑", "n."),
+    ("git", 87_500, "分布式版本控制工具", "n."),
+    ("GitHub", 90_800, "代码托管平台|GitHub", "n."),
+    ("GitLab", 84_500, "代码托管与CI平台", "n."),
+    ("ChatGPT", 90_200, "对话式人工智能", "n."),
+    ("OpenAI", 88_500, "人工智能研究机构", "n."),
+    ("Claude", 88_200, "人工智能助手", "n."),
+    ("Gemini", 88_400, "多模态人工智能模型", "n."),
+    ("Python", 90_600, "Python编程语言|蟒蛇", "n."),
+    ("Docker", 89_200, "容器化引擎|Docker", "n."),
+    ("TypeScript", 88_600, "强类型JavaScript超集", "n."),
+    ("JavaScript", 89_400, "网页与全栈脚本语言", "n."),
+    ("VSCode", 88_200, "轻量级代码编辑器", "n."),
+    ("react", 87_800, "反应|React前端框架", "v./n."),
+    ("swift", 87_200, "迅速的|Swift编程语言", "adj./n."),
+    ("chrome", 87_500, "谷歌浏览器|铬", "n."),
+    ("Ubuntu", 86_800, "开源Linux操作系统", "n."),
+    ("Linux", 88_500, "开源类Unix操作系统", "n."),
+    ("API", 90_400, "应用程序编程接口", "n."),
+    ("URL", 87_500, "统一资源定位符|网址", "n."),
+    ("USB", 87_200, "通用串行总线", "n."),
+    ("UUID", 83_500, "通用唯一识别码", "n."),
+    ("Unix", 84_500, "多用户操作系统", "n."),
+    ("UTF", 83_000, "Unicode转换格式", "n."),
+    ("ui", 86_500, "用户界面", "n."),
+    ("user", 91_500, "用户|使用者", "n."),
+    ("users", 87_500, "用户（复数）", "n."),
+    ("used", 90_500, "使用过的|习惯于", "adj./v."),
+    ("using", 90_200, "使用（进行式）", "v."),
+    ("useful", 88_500, "有用的|实用的", "adj."),
+    ("unit", 87_000, "单元|单位", "n."),
+    ("under", 90_000, "在……下面|低于", "prep."),
+    ("until", 89_500, "直到……为止", "prep./conj."),
+    ("union", 85_500, "联合|联盟|联合体", "n."),
+    ("unique", 87_200, "独特的|唯一的", "adj."),
+    ("upload", 87_800, "上传", "v./n."),
+    ("open", 91_400, "打开|开放的", "v./adj."),
+    ("menu", 88_200, "菜单", "n."),
+    ("game", 90_600, "游戏|比赛", "n."),
+    ("node", 87_800, "节点|Node运行时", "n."),
+    ("email", 90_400, "电子邮件", "n./v."),
+    ("offer", 89_600, "提供|录用通知", "v./n."),
+    ("name", 92_400, "名字|名称|命名", "n./v."),
+    ("data", 91_600, "数据|资料", "n."),
+    ("main", 90_200, "主要的|主函数", "adj./n."),
+    ("date", 90_800, "日期|约会", "n./v."),
+    ("Keyling", 86_000, "Keyling双语学习输入法", "n."),
+];
+
+fn upsert_curated_english_entry(
+    word: &str,
+    lc: &str,
+    mut translations: Vec<String>,
+    pos: String,
+    curated_keys: &mut HashSet<String>,
+    en_to_zh: &mut HashMap<String, BilingualInfo>,
+) {
+    let prev_was_curated = curated_keys.contains(lc);
+    curated_keys.insert(lc.to_string());
+    let word_has_upper = word.bytes().any(|b| b.is_ascii_uppercase());
+
+    if let Some(prev) = en_to_zh.get(lc) {
+        for extra in &prev.translations {
+            if translations.len() >= 4 {
+                break;
+            }
+            if !translations.iter().any(|t| t.eq_ignore_ascii_case(extra)) {
+                translations.push(extra.clone());
+            }
+        }
+        let chosen_source_word = if word_has_upper {
+            word.to_string()
+        } else if prev_was_curated && prev.source_word.bytes().any(|b| b.is_ascii_uppercase()) {
+            prev.source_word.clone()
+        } else {
+            word.to_string()
+        };
+        let chosen_pos = if !pos.is_empty() {
+            pos
+        } else {
+            prev.pos.clone()
+        };
+        en_to_zh.insert(
+            lc.to_string(),
+            BilingualInfo {
+                source_word: chosen_source_word,
+                translations,
+                ipa: String::new(),
+                pos: chosen_pos,
+                meaning: String::new(),
+                example: String::new(),
+            },
+        );
+    } else {
+        en_to_zh.insert(
+            lc.to_string(),
+            BilingualInfo {
+                source_word: word.to_string(),
+                translations,
+                ipa: String::new(),
+                pos,
+                meaning: String::new(),
+                example: String::new(),
+            },
+        );
+    }
+}
+
 fn parse_english_core_into(
     tsv: &str,
     en_to_zh: &mut HashMap<String, BilingualInfo>,
     en_word_freq: &mut HashMap<String, u32>,
 ) {
+    let mut curated_keys: HashSet<String> = HashSet::new();
+    let mut seen_tsv_keys: HashSet<String> = HashSet::new();
+
+    for &(word, freq, zh_raw, pos) in BUILTIN_ENGLISH_BRAND_AND_CORE_SEEDS {
+        let lc = word.to_ascii_lowercase();
+        en_word_freq.entry(lc.clone()).or_insert(freq);
+        let translations: Vec<String> = zh_raw
+            .split('|')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        upsert_curated_english_entry(
+            word,
+            &lc,
+            translations,
+            pos.to_string(),
+            &mut curated_keys,
+            en_to_zh,
+        );
+    }
+
     for line in tsv.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -1866,16 +2081,20 @@ fn parse_english_core_into(
         if cols.len() < 3 {
             continue;
         }
-        let word = cols[0].trim().to_string();
+        let word = cols[0].trim();
         let lc = word.to_ascii_lowercase();
         if lc.is_empty() {
             continue;
         }
         let freq: u32 = cols[1].trim().parse().unwrap_or(50_000);
-        en_word_freq
-            .entry(lc.clone())
-            .and_modify(|f| *f = (*f).max(freq))
-            .or_insert(freq);
+        if seen_tsv_keys.insert(lc.clone()) {
+            en_word_freq.insert(lc.clone(), freq);
+        } else {
+            en_word_freq
+                .entry(lc.clone())
+                .and_modify(|f| *f = (*f).max(freq))
+                .or_insert(freq);
+        }
 
         let translations: Vec<String> = cols[2]
             .split('|')
@@ -1888,17 +2107,7 @@ fn parse_english_core_into(
         let pos = cols.get(4).map(|s| s.trim().to_string()).unwrap_or_default();
         // `english_core.tsv` column 3 is English IPA & column 5 is Chinese explanation for Chinese learners;
         // for English -> Chinese mode, phonetic guide is Chinese Pinyin (computed dynamically via `zh_to_pinyin`).
-        en_to_zh.insert(
-            lc,
-            BilingualInfo {
-                source_word: word,
-                translations,
-                ipa: String::new(),
-                pos,
-                meaning: String::new(),
-                example: String::new(),
-            },
-        );
+        upsert_curated_english_entry(word, &lc, translations, pos, &mut curated_keys, en_to_zh);
     }
 }
 
@@ -1985,4 +2194,172 @@ fn syllable_to_tone_mark(tok: &str) -> String {
     }
 
     chars.into_iter().collect()
+}
+
+/// Normalize a single tone-marked, numbered, or mixed ASCII Pinyin token into a clean lowercase `[a-z]+` key
+/// (e.g. `"zhōng"` -> `"zhong"`, `"lü4"` / `"lu:4"` -> `"lv"`, `"jüé"` -> `"jue"`, `"UPS"` -> `"ups"`).
+/// Returns `None` if the token contains digits/symbols or has no ASCII letters.
+pub fn normalize_external_pinyin_token(raw: &str, allow_mixed_ascii: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let replaced = trimmed.replace("u:", "v").replace("U:", "v");
+    let mut out = String::with_capacity(replaced.len());
+    for ch in replaced.chars() {
+        let mapped = match ch {
+            'a'..='z' => ch,
+            'A'..='Z' => ch.to_ascii_lowercase(),
+            'ā' | 'á' | 'ǎ' | 'à' => 'a',
+            'ē' | 'é' | 'ě' | 'è' => 'e',
+            'ī' | 'í' | 'ǐ' | 'ì' => 'i',
+            'ō' | 'ó' | 'ǒ' | 'ò' => 'o',
+            'ū' | 'ú' | 'ǔ' | 'ù' => 'u',
+            'ǖ' | 'ǘ' | 'ǚ' | 'ǜ' | 'ü' | 'Ü' => 'v',
+            'ń' | 'ň' | 'ǹ' => 'n',
+            'ḿ' => 'm',
+            // Strip trailing tone number 1..5 on numbered Pinyin like `zhong1`
+            '1'..='5' if !out.is_empty() => continue,
+            _ => return None,
+        };
+        out.push(mapped);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let canonical = match out.as_str() {
+        "jv" => "ju".to_string(),
+        "qv" => "qu".to_string(),
+        "xv" => "xu".to_string(),
+        "yv" => "yu".to_string(),
+        "jve" => "jue".to_string(),
+        "qve" => "que".to_string(),
+        "xve" => "xue".to_string(),
+        "yve" => "yue".to_string(),
+        "lve" => "lue".to_string(),
+        "nve" => "nue".to_string(),
+        "lvan" => "luan".to_string(),
+        "nvan" => "nuan".to_string(),
+        _ => out,
+    };
+    if crate::pinyin::is_valid_syllable(&canonical) {
+        Some(canonical)
+    } else if allow_mixed_ascii && canonical.len() <= 10 && canonical.bytes().all(|b| b.is_ascii_lowercase()) {
+        Some(canonical)
+    } else {
+        None
+    }
+}
+
+/// Universal streaming parser supporting:
+/// - Keyling TSV (`word\tpin'yin\tfreq`)
+/// - Rime `*.dict.yaml` (`word\tpīn yīn[\tweight]`, including YAML `--- ...` headers & mixed CJK+ASCII entries like `B站\tB zhan`)
+/// - `mozillazg/phrase-pinyin-data` (`word: pīn yīn`)
+pub fn parse_universal_chinese_lexicon_lines<'a>(
+    text: &'a str,
+    weight_scale: f64,
+    default_freq: u32,
+) -> Vec<(String, Vec<String>, u32)> {
+    let mut out = Vec::new();
+    let mut in_yaml_header = false;
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "---" {
+            in_yaml_header = true;
+            continue;
+        }
+        if in_yaml_header {
+            if trimmed == "..." {
+                in_yaml_header = false;
+            }
+            continue;
+        }
+        if !trimmed.contains('\t') && !trimmed.contains(':') {
+            continue;
+        }
+
+        let (word_raw, py_raw, freq_opt): (&str, &str, Option<u32>) = if trimmed.contains('\t') {
+            let mut cols = trimmed.split('\t');
+            let Some(w) = cols.next() else { continue };
+            let Some(py) = cols.next() else { continue };
+            let fr = cols.next().and_then(|s| {
+                let clean = s.trim().trim_end_matches('%');
+                clean.parse::<f64>().ok().map(|v| (v * weight_scale).round().max(10.0) as u32)
+            });
+            (w.trim(), py.trim(), fr)
+        } else if let Some((lhs, rhs)) = trimmed.split_once(':') {
+            let lhs_t = lhs.trim();
+            // Skip stray YAML header keys like `name: jichu`, `version: "1.0"`, `sort: by_weight`
+            if lhs_t.is_ascii() {
+                continue;
+            }
+            let rhs_clean = rhs.split('#').next().unwrap_or(rhs).trim();
+            (lhs_t, rhs_clean, None)
+        } else {
+            continue;
+        };
+
+        if word_raw.is_empty() || py_raw.is_empty() {
+            continue;
+        }
+        // Require at least one CJK character in `word_raw`, and reasonable length (1..=10 chars)
+        let char_len = word_raw.chars().count();
+        if !(1..=10).contains(&char_len) || !word_raw.chars().any(is_cjk_char) {
+            continue;
+        }
+        let is_pure_cjk = word_raw.chars().all(|c| is_cjk_char(c) || c == '〇');
+        let allow_mixed = !is_pure_cjk
+            && word_raw
+                .chars()
+                .all(|c| is_cjk_char(c) || c.is_ascii_alphabetic());
+        if !is_pure_cjk && !allow_mixed {
+            continue;
+        }
+
+        // Fast path for pre-normalized ASCII apostrophe TSV (`zhong'wen'shu'ru'fa`)
+        if py_raw.is_ascii()
+            && py_raw
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'\'')
+        {
+            let syls: Vec<String> = py_raw
+                .split('\'')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            if !syls.is_empty() && (!is_pure_cjk || syls.len() == char_len) {
+                let freq = freq_opt.unwrap_or(default_freq).max(10);
+                out.push((word_raw.to_string(), syls, freq));
+            }
+            continue;
+        }
+
+        let raw_tokens: Vec<&str> = py_raw
+            .split(|c: char| c == '\'' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if raw_tokens.is_empty() || (is_pure_cjk && raw_tokens.len() != char_len) {
+            continue;
+        }
+        let mut syls = Vec::with_capacity(raw_tokens.len());
+        let mut all_valid = true;
+        for tok in raw_tokens {
+            if let Some(norm) = normalize_external_pinyin_token(tok, allow_mixed) {
+                syls.push(norm);
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid && !syls.is_empty() {
+            let freq = freq_opt.unwrap_or(default_freq).max(10);
+            out.push((word_raw.to_string(), syls, freq));
+        }
+    }
+
+    out
 }

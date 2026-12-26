@@ -1,4 +1,4 @@
-use crate::pinyin::is_valid_syllable;
+use crate::pinyin::{compiled_fuzzy_map, is_valid_syllable, CompiledFuzzyMap, FuzzyPinyinConfig};
 use serde::{Deserialize, Serialize};
 
 /// Supported Simplified Chinese Pinyin input schemes.
@@ -54,6 +54,34 @@ pub fn decode_shuangpin_paths(
     scheme: PinyinScheme,
     max_paths: usize,
 ) -> (Vec<ShuangpinStep>, Vec<Vec<String>>) {
+    decode_shuangpin_paths_impl(raw_input, scheme, None, max_paths)
+}
+
+/// Decode a Shuangpin input string with virtual fuzzy syllable fallback when a 2-key pair has no
+/// standard Mandarin syllable (e.g. Xiaohe `fs -> fong -> 风`, `lf -> len -> 人`, `ki -> ki -> 起`,
+/// `sk -> suai -> 帅`), without polluting already-valid Shuangpin pairs!
+pub fn decode_shuangpin_paths_with_fuzzy(
+    raw_input: &str,
+    scheme: PinyinScheme,
+    fuzzy: &FuzzyPinyinConfig,
+    max_paths: usize,
+) -> (Vec<ShuangpinStep>, Vec<Vec<String>>) {
+    if !fuzzy.enabled {
+        return decode_shuangpin_paths(raw_input, scheme, max_paths);
+    }
+    let compiled = compiled_fuzzy_map(fuzzy);
+    if compiled.virtual_syllables.is_empty() {
+        return decode_shuangpin_paths(raw_input, scheme, max_paths);
+    }
+    decode_shuangpin_paths_impl(raw_input, scheme, Some(&compiled), max_paths)
+}
+
+fn decode_shuangpin_paths_impl(
+    raw_input: &str,
+    scheme: PinyinScheme,
+    compiled_opt: Option<&CompiledFuzzyMap>,
+    max_paths: usize,
+) -> (Vec<ShuangpinStep>, Vec<Vec<String>>) {
     let cleaned = raw_input.trim().to_ascii_lowercase();
     if cleaned.is_empty() || !scheme.is_shuangpin() {
         return (Vec::new(), Vec::new());
@@ -67,7 +95,7 @@ pub fn decode_shuangpin_paths(
             if i + 1 < bytes.len() {
                 let c1 = bytes[i] as char;
                 let c2 = bytes[i + 1] as char;
-                let syls = decode_pair(c1, c2, scheme);
+                let syls = decode_pair_with_compiled(c1, c2, scheme, compiled_opt);
                 let raw_pair = format!("{}{}", c1, c2);
                 if !syls.is_empty() {
                     steps.push(ShuangpinStep {
@@ -194,6 +222,15 @@ fn single_char_str(c: char) -> &'static str {
 
 /// Decode a single 2-key Shuangpin pair into valid full Pinyin syllable(s).
 pub fn decode_pair(c1: char, c2: char, scheme: PinyinScheme) -> Vec<String> {
+    decode_pair_with_compiled(c1, c2, scheme, None)
+}
+
+fn decode_pair_with_compiled(
+    c1: char,
+    c2: char,
+    scheme: PinyinScheme,
+    compiled_opt: Option<&CompiledFuzzyMap>,
+) -> Vec<String> {
     let mut results = Vec::new();
 
     // 1. Check Zero-Initial rules first
@@ -210,6 +247,25 @@ pub fn decode_pair(c1: char, c2: char, scheme: PinyinScheme) -> Vec<String> {
         let candidate = combine_initial_final(initial, fin);
         if is_valid_syllable(&candidate) && !results.iter().any(|r| r == &candidate) {
             results.push(candidate);
+        }
+    }
+
+    // 3. Virtual fuzzy syllable fallback ONLY when no standard Mandarin syllable matched
+    if results.is_empty() {
+        if let Some(compiled) = compiled_opt {
+            if let Some(zero_syl) = decode_zero_initial(c1, c2, scheme) {
+                if compiled.is_virtual_syllable(zero_syl) {
+                    results.push(zero_syl.to_string());
+                }
+            }
+            for fin in finals {
+                let candidate = combine_initial_final(initial, fin);
+                if compiled.is_virtual_syllable(&candidate)
+                    && !results.iter().any(|r| r == &candidate)
+                {
+                    results.push(candidate);
+                }
+            }
         }
     }
 
@@ -489,5 +545,37 @@ mod tests {
         // 自然码: 学习 = xt xi, 双拼 = ud pn
         let (_, zr) = decode_shuangpin_paths("udpn", PinyinScheme::Ziranma, 4);
         assert!(zr.contains(&vec!["shuang".to_string(), "pin".to_string()]));
+    }
+
+    #[test]
+    fn xiaohe_virtual_fuzzy_pairs_decode_without_polluting_valid_pairs() {
+        use crate::pinyin::parse_custom_fuzzy_rules_text;
+
+        let mut fuzzy = FuzzyPinyinConfig::default();
+        fuzzy.eng_ong = true;
+        fuzzy.r_l = true;
+        fuzzy.custom_rules = parse_custom_fuzzy_rules_text("^k>q");
+
+        // `fs` -> virtual `fong` (for `feng` 风)
+        let (steps_fs, paths_fs) =
+            decode_shuangpin_paths_with_fuzzy("fs", PinyinScheme::Xiaohe, &fuzzy, 4);
+        assert_eq!(steps_fs.len(), 1);
+        assert!(!steps_fs[0].is_incomplete);
+        assert_eq!(paths_fs[0], vec!["fong".to_string()]);
+
+        // `lf` -> virtual `len` (for `ren` 人)
+        let (_, paths_lf) =
+            decode_shuangpin_paths_with_fuzzy("lf", PinyinScheme::Xiaohe, &fuzzy, 4);
+        assert_eq!(paths_lf[0], vec!["len".to_string()]);
+
+        // `ki` -> virtual `ki` (for `qi` 起)
+        let (_, paths_ki) =
+            decode_shuangpin_paths_with_fuzzy("ki", PinyinScheme::Xiaohe, &fuzzy, 4);
+        assert_eq!(paths_ki[0], vec!["ki".to_string()]);
+
+        // Already-valid pair `dk` (`ding` 定) must NEVER be polluted by virtual `duai`
+        let (steps_dk, _) =
+            decode_shuangpin_paths_with_fuzzy("dk", PinyinScheme::Xiaohe, &fuzzy, 4);
+        assert_eq!(steps_dk[0].syllables, vec!["ding".to_string()]);
     }
 }
