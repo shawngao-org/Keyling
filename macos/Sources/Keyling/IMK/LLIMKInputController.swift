@@ -10,8 +10,11 @@ final class LLIMKInputController: IMKInputController {
     private let panel = CandidateWindowManager.shared
 
     /// Tracks whether we currently have active marked text in the host client so we never call
-    /// redundant `setMarkedText("")` on unhandled keys or right after `insertText`.
+    /// redundant `setMarkedText("")` on unhandled keys or right after `insertText`, nor resend
+    /// identical XPC `setMarkedText` payloads when navigating candidate rows (`↑`/`↓`/`←`/`→`/`Tab`).
     private var hadMarkedText = false
+    private var lastMarkedText: String = ""
+    private var lastMarkedCaret: Int = -1
     /// Retain the last returned NSMenu across IMK XPC callbacks so items are never prematurely released.
     private var cachedMenu: NSMenu?
     /// Ordered list of theme IDs mapped to dedicated top-level selectors `selectThemeSlot0(_:)`..`selectThemeSlot9(_:)`
@@ -385,6 +388,8 @@ final class LLIMKInputController: IMKInputController {
             }
             hadMarkedText = false
         }
+        lastMarkedText = ""
+        lastMarkedCaret = -1
         // Only reset shared Rust composition & hide the floating candidate panel if this controller
         // is still the active owner! When macOS XPC delivers `controllerB.activateServer` (and initial keystrokes)
         // BEFORE `controllerA.deactivateServer`, resetting unconditionally would hide `controllerB`'s live candidates!
@@ -416,6 +421,8 @@ final class LLIMKInputController: IMKInputController {
             }
             hadMarkedText = false
         }
+        lastMarkedText = ""
+        lastMarkedCaret = -1
         if isOwner {
             _ = bridge.resetComposition()
             panel.hide()
@@ -439,6 +446,8 @@ final class LLIMKInputController: IMKInputController {
             }
             hadMarkedText = false
         }
+        lastMarkedText = ""
+        lastMarkedCaret = -1
         _ = bridge.resetComposition()
         panel.hide()
         ClipboardPanelManager.shared.hide()
@@ -643,20 +652,26 @@ final class LLIMKInputController: IMKInputController {
             postSyntheticKey(keyCode: CGKeyCode(kVK_ForwardDelete), repeatCount: Int(resp.delete_forward))
         }
 
-        // Update inline marked text cleanly with accurate Pinyin caret position
+        // Update inline marked text cleanly with accurate Pinyin caret position.
+        // Skip redundant XPC `setMarkedText` calls when navigating candidates/rows (`!didCommit` and text+caret unchanged)
+        // so Electron, Chromium, Qt, and JetBrains clients never flush or perturb inline caret bounds during expanded browsing!
         let inlineText = resp.snapshot.display_preedit.isEmpty ? resp.snapshot.preedit : resp.snapshot.display_preedit
         if let textInput = textInput {
             if !inlineText.isEmpty {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .underlineStyle: NSUnderlineStyle.single.rawValue
-                ]
-                let marked = NSAttributedString(string: inlineText, attributes: attrs)
                 let clampedCaret = min(max(0, resp.snapshot.display_preedit_cursor), inlineText.utf16.count)
-                textInput.setMarkedText(
-                    marked,
-                    selectionRange: NSRange(location: clampedCaret, length: 0),
-                    replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-                )
+                if didCommit || !hadMarkedText || inlineText != lastMarkedText || clampedCaret != lastMarkedCaret {
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ]
+                    let marked = NSAttributedString(string: inlineText, attributes: attrs)
+                    textInput.setMarkedText(
+                        marked,
+                        selectionRange: NSRange(location: clampedCaret, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                    )
+                    lastMarkedText = inlineText
+                    lastMarkedCaret = clampedCaret
+                }
                 hadMarkedText = true
             } else {
                 // `insertText` already commits and clears marked text; only clear explicitly on cancel/backspace
@@ -668,6 +683,8 @@ final class LLIMKInputController: IMKInputController {
                     )
                 }
                 hadMarkedText = false
+                lastMarkedText = ""
+                lastMarkedCaret = -1
             }
         }
 

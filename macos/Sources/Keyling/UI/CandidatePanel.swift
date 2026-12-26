@@ -39,6 +39,14 @@ final class CandidateWindowManager {
     private var lastAppliedCornerRadius: Double = -1
     private var lastAppliedHasDecorations: Bool?
     private var lockedAboveCursor: Bool?
+    /// Dedicated sticky above/below lock for expanded multi-row candidate mode so taller expanded grids
+    /// decide their side ONCE upon expanding and NEVER flip-flop above/below the cursor across rows or pages.
+    private var expandedLockedAboveCursor: Bool?
+    /// Stabilized card size floor while navigating inside expanded mode for the current `preedit`,
+    /// preventing async translations or partial rows from shrinking/bouncing the floating panel frame.
+    private var expandedStabilizedSize: NSSize = .zero
+    private var expandedPreeditKey: String = ""
+    private var sessionUsedTranslationSlot: Bool = false
     private var activeClientIsHighOverlay: Bool = false
     private var toastHideWorkItem: DispatchWorkItem?
     private var isAdjustingFrame = false
@@ -106,7 +114,10 @@ final class CandidateWindowManager {
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
 
-        let wasComposing = !(currentSnapshot?.preedit.isEmpty ?? true)
+        let prevPreedit = currentSnapshot?.preedit ?? ""
+        let preeditChanged = (prevPreedit != snapshot.preedit)
+        let prevShowLearningCard = currentSnapshot?.show_learning_card ?? false
+        let wasComposing = !prevPreedit.isEmpty
         let wasVisible = panel.isVisible
 
         currentTheme = theme
@@ -117,16 +128,37 @@ final class CandidateWindowManager {
             return
         }
 
-        // During a continuous composition session, reuse `lastAnchorRect` after the 2nd character so fast long-sentence
-        // typing skips synchronous cross-process IMK XPC caret RPCs (2-8ms each in Electron/Qt!).
-        // Always re-query on the 1st AND 2nd characters (`snapshot.preedit.count <= 2`) because Chromium, Electron,
-        // and JetBrains JBR send async IPC to their renderer on keystroke #1 and only report the updated live caret
-        // rect (`ImeCompositionRangeChanged`) by keystroke #2!
+        if snapshot.preedit.isEmpty {
+            sessionUsedTranslationSlot = false
+            expandedLockedAboveCursor = nil
+            expandedStabilizedSize = .zero
+            expandedPreeditKey = ""
+        } else {
+            if snapshot.translation_status != "disabled" {
+                sessionUsedTranslationSlot = true
+            }
+            if !snapshot.expanded {
+                expandedLockedAboveCursor = nil
+                expandedStabilizedSize = .zero
+                expandedPreeditKey = ""
+            } else if expandedPreeditKey != snapshot.preedit || prevShowLearningCard != snapshot.show_learning_card {
+                expandedStabilizedSize = .zero
+                expandedPreeditKey = snapshot.preedit
+            }
+        }
+
+        // Reuse `lastAnchorRect` throughout candidate navigation (`↑`/`↓`/`←`/`→`/expand/collapse where `!preeditChanged`)
+        // and after the 2nd typed character (`snapshot.preedit.count > 2`).
+        // Only re-query XPC caret bounds at session start, after partial commit (`anchorMoved`), or when typing
+        // the 2nd character (`preeditChanged && snapshot.preedit.count <= 2`) so Chromium/Electron/JetBrains
+        // async renderer bounds settle accurately without ever jumping during expanded row selection!
+        let needsEarlyCaretRefresh = preeditChanged && snapshot.preedit.count <= 2
         let isContinuingComposition = !anchorMoved
+            && !needsEarlyCaretRefresh
             && hasSessionAnchor
             && wasVisible
             && wasComposing
-            && snapshot.preedit.count > 2
+            && !snapshot.preedit.isEmpty
         if !isContinuingComposition {
             let levelInfo = Self.resolveWindowLevel(for: client)
             activeClientIsHighOverlay = levelInfo.isHighOverlay
@@ -168,6 +200,9 @@ final class CandidateWindowManager {
             hide()
             return
         }
+        if snapshot.translation_status != "disabled" {
+            sessionUsedTranslationSlot = true
+        }
         syncRootViewAndLayout(snapshot: snapshot, theme: theme, wasVisible: wasVisible)
         if !panel.isVisible {
             panel.orderFrontRegardless()
@@ -185,6 +220,10 @@ final class CandidateWindowManager {
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
         lockedAboveCursor = nil
+        expandedLockedAboveCursor = nil
+        expandedStabilizedSize = .zero
+        expandedPreeditKey = ""
+        sessionUsedTranslationSlot = false
         hasSessionAnchor = false
         lastAnchorRect = .zero
         activeClientIsHighOverlay = false
@@ -208,11 +247,16 @@ final class CandidateWindowManager {
     private func syncRootViewAndLayout(snapshot: UiSnapshotDTO, theme: ThemeDefinitionDTO, wasVisible: Bool) {
         let selectCb = onSelectCandidate
         let expandCb = onToggleExpand
+        let activeMinCardSize: CGSize = (snapshot.expanded && !snapshot.preedit.isEmpty)
+            ? CGSize(width: expandedStabilizedSize.width, height: expandedStabilizedSize.height)
+            : .zero
         hostingController.rootView = FlexibleCandidateView(
             snapshot: snapshot,
             theme: theme,
             onSelectCandidate: selectCb,
             onToggleExpand: expandCb,
+            reserveTranslationSlot: sessionUsedTranslationSlot,
+            minCardSize: activeMinCardSize,
             onMeasuredSize: { [weak self] measured in
                 self?.handleMeasuredContentSize(measured)
             }
@@ -230,9 +274,28 @@ final class CandidateWindowManager {
             fit = hostingController.view.fittingSize
         }
 
+        let stabilizedFit = stabilizedSizeForCurrentMode(rawFittingSize: fit, snapshot: snapshot)
+        // If `expandedStabilizedSize` just grew to a new high-water mark, push `minCardSize` into `rootView`
+        // so the frosted card background itself always fills `stabilizedFit` from `.topLeading` with zero centering shift!
+        if snapshot.expanded && !snapshot.preedit.isEmpty &&
+            (stabilizedFit.width > activeMinCardSize.width || stabilizedFit.height > activeMinCardSize.height) {
+            hostingController.rootView = FlexibleCandidateView(
+                snapshot: snapshot,
+                theme: theme,
+                onSelectCandidate: selectCb,
+                onToggleExpand: expandCb,
+                reserveTranslationSlot: sessionUsedTranslationSlot,
+                minCardSize: CGSize(width: stabilizedFit.width, height: stabilizedFit.height),
+                onMeasuredSize: { [weak self] measured in
+                    self?.handleMeasuredContentSize(measured)
+                }
+            )
+        }
         let hasDecorations = !theme.decorations.isEmpty && !snapshot.preedit.isEmpty
         applyFrame(
-            fittingSize: fit,
+            fittingSize: stabilizedFit,
+            isExpanded: snapshot.expanded,
+            expectedExpandedHeight: Self.estimateFullExpandedHeight(snapshot: snapshot, theme: theme, currentFitHeight: stabilizedFit.height),
             cornerRadius: theme.layout.corner_radius,
             hasDecorations: hasDecorations,
             forceShadowRefresh: !wasVisible
@@ -245,27 +308,62 @@ final class CandidateWindowManager {
     private func handleMeasuredContentSize(_ measured: CGSize) {
         guard !isAdjustingFrame,
               measured.width.isFinite && measured.height.isFinite,
-              measured.width > 1 && measured.height > 1 else { return }
-        let clamped = clampedPanelSize(for: measured)
-        guard abs(clamped.width - lastAppliedSize.width) >= 1
-                || abs(clamped.height - lastAppliedSize.height) >= 1 else { return }
+              measured.width > 1 && measured.height > 1,
+              let curSnap = currentSnapshot else { return }
+        let stabilized = stabilizedSizeForCurrentMode(rawFittingSize: measured, snapshot: curSnap)
+        guard abs(stabilized.width - lastAppliedSize.width) >= 1
+                || abs(stabilized.height - lastAppliedSize.height) >= 1 else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self,
                   !self.isAdjustingFrame,
                   let snap = self.currentSnapshot,
                   let theme = self.currentTheme,
                   snap.visible else { return }
-            let latestClamped = self.clampedPanelSize(for: measured)
-            guard abs(latestClamped.width - self.lastAppliedSize.width) >= 1
-                    || abs(latestClamped.height - self.lastAppliedSize.height) >= 1 else { return }
+            let latestStabilized = self.stabilizedSizeForCurrentMode(rawFittingSize: measured, snapshot: snap)
+            guard abs(latestStabilized.width - self.lastAppliedSize.width) >= 1
+                    || abs(latestStabilized.height - self.lastAppliedSize.height) >= 1 else { return }
             let hasDecorations = !theme.decorations.isEmpty && !snap.preedit.isEmpty
             self.applyFrame(
-                fittingSize: latestClamped,
+                fittingSize: latestStabilized,
+                isExpanded: snap.expanded,
+                expectedExpandedHeight: Self.estimateFullExpandedHeight(snapshot: snap, theme: theme, currentFitHeight: latestStabilized.height),
                 cornerRadius: theme.layout.corner_radius,
                 hasDecorations: hasDecorations,
                 forceShadowRefresh: true
             )
         }
+    }
+
+    /// Prevents the expanded candidate grid from shrinking or oscillating horizontally/vertically while
+    /// browsing across rows or pages of the same composition.
+    private func stabilizedSizeForCurrentMode(rawFittingSize: CGSize, snapshot: UiSnapshotDTO) -> NSSize {
+        let clamped = clampedPanelSize(for: rawFittingSize)
+        guard snapshot.expanded, !snapshot.preedit.isEmpty else {
+            return clamped
+        }
+        let merged = NSSize(
+            width: max(clamped.width, expandedStabilizedSize.width),
+            height: max(clamped.height, expandedStabilizedSize.height)
+        )
+        expandedStabilizedSize = merged
+        return merged
+    }
+
+    private static func estimateFullExpandedHeight(
+        snapshot: UiSnapshotDTO,
+        theme: ThemeDefinitionDTO,
+        currentFitHeight: CGFloat
+    ) -> CGFloat {
+        let maxRows = CGFloat(min(6, max(2, theme.layout.expanded_grid_max_rows)))
+        let rowHeightEstimate = CGFloat(theme.typography.candidate_size + 14)
+        let chromeEstimate = CGFloat(
+            theme.layout.padding.top
+                + theme.layout.padding.bottom
+                + theme.typography.preedit_size
+                + (snapshot.translation_status != "disabled" ? (theme.typography.translation_size + theme.typography.index_size + 26) : 12)
+                + 36
+        )
+        return max(currentFitHeight, ceil(maxRows * rowHeightEstimate + chromeEstimate))
     }
 
     private func clampedPanelSize(for fittingSize: CGSize) -> NSSize {
@@ -281,6 +379,8 @@ final class CandidateWindowManager {
 
     private func applyFrame(
         fittingSize: NSSize,
+        isExpanded: Bool,
+        expectedExpandedHeight: CGFloat,
         cornerRadius: Double,
         hasDecorations: Bool,
         forceShadowRefresh: Bool = false
@@ -290,7 +390,13 @@ final class CandidateWindowManager {
         let visibleFrame = layoutBounds(for: screen)
         let size = clampedPanelSize(for: fittingSize)
 
-        let origin = computeClampedOrigin(anchor: lastAnchorRect, panelSize: size, visibleFrame: visibleFrame)
+        let origin = computeClampedOrigin(
+            anchor: lastAnchorRect,
+            panelSize: size,
+            visibleFrame: visibleFrame,
+            isExpanded: isExpanded,
+            expectedExpandedHeight: expectedExpandedHeight
+        )
 
         isAdjustingFrame = true
         defer { isAdjustingFrame = false }
@@ -329,42 +435,129 @@ final class CandidateWindowManager {
         }
     }
 
-    private func computeClampedOrigin(anchor: NSRect, panelSize: NSSize, visibleFrame: NSRect) -> NSPoint {
+    private func computeClampedOrigin(
+        anchor: NSRect,
+        panelSize: NSSize,
+        visibleFrame: NSRect,
+        isExpanded: Bool,
+        expectedExpandedHeight: CGFloat
+    ) -> NSPoint {
+        let result = Self.resolveStickyOrigin(
+            anchor: anchor,
+            panelSize: panelSize,
+            visibleFrame: visibleFrame,
+            isExpanded: isExpanded,
+            expectedExpandedHeight: expectedExpandedHeight,
+            collapsedLockedAbove: lockedAboveCursor,
+            expandedLockedAbove: expandedLockedAboveCursor
+        )
+        lockedAboveCursor = result.collapsedLockedAbove
+        expandedLockedAboveCursor = result.expandedLockedAbove
+        return result.origin
+    }
+
+    /// Pure deterministic placement solver with separate collapsed & expanded sticky side locks.
+    /// Guarantees that once expanded mode chooses above-caret or below-caret placement, navigating across
+    /// rows, pages, or async translation updates can NEVER flip-flop the candidate box across the caret.
+    static func resolveStickyOrigin(
+        anchor: NSRect,
+        panelSize: NSSize,
+        visibleFrame: NSRect,
+        isExpanded: Bool,
+        expectedExpandedHeight: CGFloat,
+        collapsedLockedAbove: Bool?,
+        expandedLockedAbove: Bool?
+    ) -> (origin: NSPoint, collapsedLockedAbove: Bool?, expandedLockedAbove: Bool?) {
         let effectiveHeight = max(anchor.height, 18)
         let anchorBottomY = anchor.origin.y
         let anchorTopY = anchor.origin.y + effectiveHeight
+        let minY = visibleFrame.minY + 6
+        let maxY = visibleFrame.maxY - 6
 
-        // Lock above/below side for the duration of a composition session to prevent vertical jumping
+        // Exact vertical clearance available strictly below (`anchorBottomY - 6`) vs strictly above (`anchorTopY + 6`)
+        let availBelow = (anchorBottomY - 6) - minY
+        let availAbove = maxY - (anchorTopY + 6)
+
+        var nextCollapsedLock = collapsedLockedAbove
+        var nextExpandedLock = expandedLockedAbove
+
         let placeAbove: Bool
-        if let locked = lockedAboveCursor {
-            placeAbove = locked
+        if isExpanded {
+            let reqH = max(panelSize.height, expectedExpandedHeight)
+            if nextExpandedLock == nil {
+                let preferredAbove = nextCollapsedLock ?? false
+                if !preferredAbove {
+                    if reqH <= availBelow {
+                        nextExpandedLock = false
+                    } else if availAbove > availBelow {
+                        nextExpandedLock = true
+                    } else {
+                        nextExpandedLock = false
+                    }
+                } else {
+                    if reqH <= availAbove {
+                        nextExpandedLock = true
+                    } else if availBelow > availAbove {
+                        nextExpandedLock = false
+                    } else {
+                        nextExpandedLock = true
+                    }
+                }
+            }
+
+            // One-way overflow latch: if an expanded card grows (e.g. learning detail card) and no longer fits
+            // on the initial side while the opposite side clearly has more room, latch permanently to that side
+            // so shorter subsequent rows NEVER flip back!
+            if nextExpandedLock == false && panelSize.height > availBelow && availAbove > availBelow {
+                nextExpandedLock = true
+            } else if nextExpandedLock == true && panelSize.height > availAbove && availBelow > availAbove {
+                nextExpandedLock = false
+            }
+            placeAbove = nextExpandedLock ?? false
         } else {
-            let spaceBelow = anchorBottomY - visibleFrame.minY
-            placeAbove = spaceBelow < max(130, panelSize.height + 16)
-            lockedAboveCursor = placeAbove
+            nextExpandedLock = nil
+            if nextCollapsedLock == nil {
+                let initialReq = max(124, panelSize.height)
+                nextCollapsedLock = (initialReq > availBelow && availAbove > availBelow)
+            }
+            if nextCollapsedLock == false && panelSize.height > availBelow && availAbove > availBelow {
+                nextCollapsedLock = true
+            } else if nextCollapsedLock == true && panelSize.height > availAbove && availBelow > availAbove {
+                nextCollapsedLock = false
+            }
+            placeAbove = nextCollapsedLock ?? false
+        }
+
+        // Compute Y strictly on the chosen side of the caret — NEVER cross to the opposite side of the caret!
+        let y: CGFloat
+        if placeAbove {
+            let idealAboveY = anchorTopY + 6
+            if idealAboveY + panelSize.height <= maxY {
+                y = idealAboveY
+            } else {
+                y = max(minY, max(anchorTopY + 2, maxY - panelSize.height))
+            }
+        } else {
+            let idealBelowY = anchorBottomY - panelSize.height - 6
+            if idealBelowY >= minY {
+                y = idealBelowY
+            } else {
+                y = minY
+            }
         }
 
         var x = anchor.origin.x
-        var y = placeAbove ? (anchorTopY + 6) : (anchorBottomY - panelSize.height - 6)
-
-        if y < visibleFrame.minY + 6 {
-            y = anchorTopY + 6
-        }
-        if y + panelSize.height > visibleFrame.maxY - 6 {
-            let belowY = anchorBottomY - panelSize.height - 6
-            if belowY >= visibleFrame.minY + 6 {
-                y = belowY
-            } else {
-                y = visibleFrame.maxY - panelSize.height - 6
-            }
-        }
         if x + panelSize.width > visibleFrame.maxX - 8 {
             x = visibleFrame.maxX - panelSize.width - 8
         }
         if x < visibleFrame.minX + 8 {
             x = visibleFrame.minX + 8
         }
-        return NSPoint(x: floor(x), y: floor(y))
+        return (
+            origin: NSPoint(x: floor(x), y: floor(y)),
+            collapsedLockedAbove: nextCollapsedLock,
+            expandedLockedAbove: nextExpandedLock
+        )
     }
 
     // MARK: - Window Level Resolution (Normal Spaces + Screenshot Overlays)

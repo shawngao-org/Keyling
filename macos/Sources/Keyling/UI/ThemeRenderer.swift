@@ -137,6 +137,8 @@ struct FlexibleCandidateView: View {
     let theme: ThemeDefinitionDTO?
     let onSelectCandidate: ((Int) -> Void)?
     let onToggleExpand: (() -> Void)?
+    var reserveTranslationSlot: Bool = false
+    var minCardSize: CGSize = .zero
     var onMeasuredSize: ((CGSize) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
 
@@ -147,6 +149,14 @@ struct FlexibleCandidateView: View {
             let typo = theme.typography
             let showDecorations = !theme.decorations.isEmpty && !snap.preedit.isEmpty
             let overflow = showDecorations ? decorationOverflowInsets(theme.decorations) : EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+            let innerMinWidth = max(
+                0,
+                minCardSize.width - CGFloat(layout.padding.left + layout.padding.right) - overflow.leading - overflow.trailing
+            )
+            let innerMinHeight = max(
+                0,
+                minCardSize.height - CGFloat(layout.padding.top + layout.padding.bottom) - overflow.top - overflow.bottom
+            )
 
             let card = VStack(alignment: .leading, spacing: layout.slot_spacing) {
                 if let toast = snap.status_toast, snap.preedit.isEmpty {
@@ -167,6 +177,7 @@ struct FlexibleCandidateView: View {
                     }
                 }
             }
+            .frame(minWidth: innerMinWidth, minHeight: innerMinHeight, alignment: .topLeading)
             .padding(.top, layout.padding.top)
             .padding(.trailing, layout.padding.right)
             .padding(.bottom, layout.padding.bottom)
@@ -320,9 +331,11 @@ struct FlexibleCandidateView: View {
         case "when_composing":
             return !snap.preedit.isEmpty
         case "when_translation_available":
-            // Always show deterministic translation slot (ready / loading / not_found / offline_not_found)
-            // whenever bilingual learning mode is active and candidates exist
-            return snap.translation_status != "disabled" && !snap.candidates.isEmpty
+            // Always show deterministic translation slot (ready / loading / not_found / offline_not_found),
+            // and keep an invisible height-matched placeholder while browsing expanded mode if any candidate in
+            // this composition uses the translation bar so arrowing across an Emoji/QuickInput never collapses card height!
+            return (snap.translation_status != "disabled" || (snap.expanded && reserveTranslationSlot))
+                && !snap.candidates.isEmpty
         case "when_learning_info_active":
             return snap.show_learning_card && snap.translation_preview != nil
         default:
@@ -346,8 +359,10 @@ struct FlexibleCandidateView: View {
         case "translation_preview":
             if let tr = snap.translation_preview {
                 translationPreviewBar(slot: slot, tr: tr, snap: snap, typo: typo, palette: palette)
+            } else if snap.translation_status == "disabled" {
+                translationPlaceholderBar(slot: slot, typo: typo)
             } else {
-                translationStatusHintBar(snap: snap, typo: typo, palette: palette)
+                translationStatusHintBar(slot: slot, snap: snap, typo: typo, palette: palette)
             }
         case "learning_card":
             if let tr = snap.translation_preview {
@@ -478,14 +493,18 @@ struct FlexibleCandidateView: View {
         if snap.expanded {
             // Apple macOS-style Expanded Multi-Row Candidate Grid:
             // Only the focused row displays 1..N (N <= 9) index numbers and receives digit-key selection.
+            // Reserve monospaced index width on inactive rows and pad multi-page final pages to `maxRows`
+            // so switching rows/pages NEVER shifts candidate text horizontally or bounces card height!
             let cols = min(9, max(3, snap.grid_columns))
             let total = snap.candidates.count
             let rowCount = max(1, (total + cols - 1) / cols)
+            let maxGridRows = min(6, max(2, layout.expanded_grid_max_rows))
+            let displayRowCount = snap.total_pages > 1 ? max(rowCount, maxGridRows) : rowCount
             let activeRow = snap.selected_index / cols
             let activeRowStart = activeRow * cols
             let activeRowLen = max(1, min(cols, total - activeRowStart))
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(0..<rowCount, id: \.self) { rowIdx in
+                ForEach(0..<displayRowCount, id: \.self) { rowIdx in
                     let rowStart = rowIdx * cols
                     let rowEnd = min(rowStart + cols, total)
                     let isRowActive = (rowIdx == activeRow)
@@ -497,11 +516,12 @@ struct FlexibleCandidateView: View {
                                     cand: cand,
                                     isSelected: idx == snap.selected_index,
                                     showIndex: slot.show_index,
+                                    reserveIndexSpace: true,
                                     typo: typo,
                                     palette: palette,
                                     onTap: { onSelectCandidate?(snap.page * max(1, snap.page_size) + idx) }
                                 )
-                                .frame(minWidth: 46, alignment: .leading)
+                                .frame(minWidth: 52, alignment: .leading)
                             }
                             Spacer(minLength: 0)
                         }
@@ -511,6 +531,19 @@ struct FlexibleCandidateView: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(isRowActive ? Color(hex: palette.highlight_bg).opacity(0.28) : Color.clear)
                         )
+                    } else {
+                        // Invisible height-matched placeholder row on the trailing page of a multi-page grid
+                        HStack(alignment: .center, spacing: layout.candidate_spacing) {
+                            Text("　")
+                                .font(.system(size: typo.candidate_size))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .opacity(0)
+                        .allowsHitTesting(false)
                     }
                 }
 
@@ -602,17 +635,19 @@ struct FlexibleCandidateView: View {
         cand: UiCandidateDTO,
         isSelected: Bool,
         showIndex: Bool,
+        reserveIndexSpace: Bool = false,
         typo: ThemeTypographyDTO,
         palette: ColorPaletteDTO,
         onTap: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 4) {
-            if showIndex && cand.index > 0 {
-                Text("\(cand.index).")
-                    .font(.system(size: typo.index_size, weight: .medium))
+            if showIndex && (cand.index > 0 || reserveIndexSpace) {
+                Text(cand.index > 0 ? "\(cand.index)." : "8.")
+                    .font(.system(size: typo.index_size, weight: .medium).monospacedDigit())
                     .foregroundColor(
                         isSelected ? Color(hex: palette.highlight_text) : Color(hex: palette.text_muted)
                     )
+                    .opacity(cand.index > 0 ? 1 : 0)
             }
             Text(cand.text)
                 .font(.system(size: typo.candidate_size, weight: isSelected ? .semibold : .regular))
@@ -708,7 +743,31 @@ struct FlexibleCandidateView: View {
         .padding(.top, 2)
     }
 
+    private func translationPlaceholderBar(
+        slot: LayoutSlotDTO,
+        typo: ThemeTypographyDTO
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("→ EN")
+                    .font(.system(size: typo.index_size, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                Text("placeholder")
+                    .font(.system(size: typo.translation_size, weight: .medium))
+            }
+            if slot.show_shortcut_hint {
+                Text("Tab")
+                    .font(.system(size: max(10, typo.index_size - 0.5)))
+            }
+        }
+        .padding(.top, 2)
+        .opacity(0)
+        .allowsHitTesting(false)
+    }
+
     private func translationStatusHintBar(
+        slot: LayoutSlotDTO,
         snap: UiSnapshotDTO,
         typo: ThemeTypographyDTO,
         palette: ColorPaletteDTO
@@ -736,13 +795,20 @@ struct FlexibleCandidateView: View {
                             .fill(Color(hex: palette.divider))
                     )
                 Text(hintText)
-                    .font(.system(size: typo.index_size))
+                    .font(.system(size: typo.translation_size))
                     .foregroundColor(Color(hex: palette.text_muted))
+                    .lineLimit(1)
             }
-            if isEn {
-                Text("Enter Confirm · Space Insert Space")
-                    .font(.system(size: max(10, typo.index_size - 0.5)))
-                    .foregroundColor(Color(hex: palette.text_muted))
+            if slot.show_shortcut_hint {
+                if isEn {
+                    Text("Enter Confirm · Space Insert Space")
+                        .font(.system(size: max(10, typo.index_size - 0.5)))
+                        .foregroundColor(Color(hex: palette.text_muted))
+                } else {
+                    Text("\(snap.tab_shortcut_label) 切换 · \(snap.vocab_shortcut_label) 生词")
+                        .font(.system(size: max(10, typo.index_size - 0.5)))
+                        .foregroundColor(Color(hex: palette.text_muted).opacity(0.55))
+                }
             }
         }
         .padding(.top, 2)
