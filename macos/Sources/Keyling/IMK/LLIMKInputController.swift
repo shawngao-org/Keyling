@@ -21,6 +21,12 @@ final class LLIMKInputController: IMKInputController {
     /// always deliver text to the right client even across multi-window controller instances.
     private var lastClient: Any?
     var currentEffectiveClient: Any? { self.client() ?? self.lastClient }
+    /// Tracks the single currently focused `LLIMKInputController` across the process.
+    /// macOS InputMethodKit delivers XPC `activateServer` and `deactivateServer` asynchronously per client
+    /// connection, so `controllerB.activateServer` (and even `controllerB.handle`) frequently arrives BEFORE
+    /// `controllerA.deactivateServer`; guarding `resetComposition()` / `panel.hide()` with ownership prevents
+    /// delayed `deactivateServer` callbacks on old contexts from wiping active candidates mid-typing!
+    private static weak var currentActiveController: LLIMKInputController?
     private static var menuThemeIds: [String] = []
     /// Tracks the last macOS system input mode ID (`...Keyling.zh` vs `...Keyling.en`) actually observed via
     /// `setValue(_:forTag:client:)` — kept strictly separate from programmatic `selectMode` requests so
@@ -112,6 +118,7 @@ final class LLIMKInputController: IMKInputController {
         ImkDiagLog.log("handleDidWakeOrUnlock(triggerRebind=\(triggerRebind))")
         SecureInputDetector.shared.invalidateTerminalCache()
         ModifierTapCoordinator.shared.resetAfterSleepOrWake()
+        CandidateWindowManager.shared.resetAfterWakeOrUnlock()
 
         // If Keyling.en (smRoman) was active when entering WeChat after wake, ensure CJK-capable Keyling.zh is selected
         if let liveSysId = currentSystemInputSourceId(),
@@ -199,7 +206,10 @@ final class LLIMKInputController: IMKInputController {
         lastClient = inputClient
         ModifierTapCoordinator.shared.registerController(self)
         Self.installGlobalTISObserverIfNeeded()
-        bindPanelCallbacks()
+        // Never overwrite panel/async callbacks if another controller is currently active and composing!
+        if Self.currentActiveController == nil {
+            bindPanelCallbacks()
+        }
     }
 
     private func bindPanelCallbacks() {
@@ -238,10 +248,21 @@ final class LLIMKInputController: IMKInputController {
         super.activateServer(sender)
         Self.installGlobalTISObserverIfNeeded()
         Self.lastActivateTime = Self.monotonicNow
+        let previousActive = Self.currentActiveController
+        Self.currentActiveController = self
         lastClient = sender ?? self.client()
         let clientBid = (lastClient as? IMKTextInput)?.bundleIdentifier()
             ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown"
         ImkDiagLog.log("activateServer client=\(clientBid) sysMode=\(Self.currentSystemInputSourceId() ?? "nil")")
+
+        // If switching from a different controller whose `deactivateServer` hasn't arrived over XPC yet,
+        // clear any leftover uncommitted preedit before typing begins in the new context.
+        if let prev = previousActive, prev !== self {
+            if let snap = bridge.snapshot(), !snap.preedit.isEmpty {
+                _ = bridge.resetComposition()
+                panel.hide()
+            }
+        }
 
         SecureInputDetector.shared.invalidateTerminalCache()
         bindPanelCallbacks()
@@ -353,10 +374,9 @@ final class LLIMKInputController: IMKInputController {
 
     override func deactivateServer(_ sender: Any!) {
         let clientBid = ((sender ?? lastClient) as? IMKTextInput)?.bundleIdentifier() ?? "unknown"
-        ImkDiagLog.log("deactivateServer client=\(clientBid)")
         ModifierTapCoordinator.shared.deactivate(controller: self)
         if hadMarkedText {
-            if let textInput = sender as? IMKTextInput {
+            if let textInput = (sender ?? lastClient) as? IMKTextInput {
                 textInput.setMarkedText(
                     "",
                     selectionRange: NSRange(location: 0, length: 0),
@@ -365,21 +385,41 @@ final class LLIMKInputController: IMKInputController {
             }
             hadMarkedText = false
         }
-        _ = bridge.resetComposition()
-        panel.hide()
-        ClipboardPanelManager.shared.hide()
+        // Only reset shared Rust composition & hide the floating candidate panel if this controller
+        // is still the active owner! When macOS XPC delivers `controllerB.activateServer` (and initial keystrokes)
+        // BEFORE `controllerA.deactivateServer`, resetting unconditionally would hide `controllerB`'s live candidates!
+        if Self.currentActiveController == nil || Self.currentActiveController === self {
+            ImkDiagLog.log("deactivateServer client=\(clientBid)")
+            Self.currentActiveController = nil
+            _ = bridge.resetComposition()
+            panel.hide()
+            ClipboardPanelManager.shared.hide()
+        } else {
+            ImkDiagLog.log("deactivateServer skipped reset/hide (superseded by active controller) client=\(clientBid)")
+        }
         super.deactivateServer(sender)
     }
 
     override func commitComposition(_ sender: Any!) {
-        if hadMarkedText, let snap = bridge.snapshot(), !snap.preedit.isEmpty {
-            if let textInput = sender as? IMKTextInput {
-                textInput.insertText(snap.preedit, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        let isOwner = (Self.currentActiveController == nil || Self.currentActiveController === self)
+        if hadMarkedText {
+            if isOwner, let snap = bridge.snapshot(), !snap.preedit.isEmpty {
+                if let textInput = (sender ?? lastClient) as? IMKTextInput {
+                    textInput.insertText(snap.preedit, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                }
+            } else if let textInput = (sender ?? lastClient) as? IMKTextInput {
+                textInput.setMarkedText(
+                    "",
+                    selectionRange: NSRange(location: 0, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                )
             }
+            hadMarkedText = false
         }
-        hadMarkedText = false
-        _ = bridge.resetComposition()
-        panel.hide()
+        if isOwner {
+            _ = bridge.resetComposition()
+            panel.hide()
+        }
     }
 
     private static let matchingEmptyPairs: Set<String> = [
@@ -437,6 +477,13 @@ final class LLIMKInputController: IMKInputController {
         }
         if event.type != .keyDown {
             return false
+        }
+
+        // Re-claim active controller ownership immediately on `.keyDown` in case Chrome / Electron / Qt / JetBrains
+        // fired a transient `deactivateServer` without re-sending `activateServer` before the next key press!
+        if Self.currentActiveController !== self {
+            Self.currentActiveController = self
+            bindPanelCallbacks()
         }
 
         // Invalidate negative PTY cache on Enter/Ctrl-C so a `sudo`/`ssh` password prompt spawned
@@ -624,7 +671,7 @@ final class LLIMKInputController: IMKInputController {
             }
         }
 
-        if let theme = bridge.getActiveTheme() {
+        if let theme = bridge.getActiveTheme() ?? bridge.reloadThemes().first {
             panel.update(snapshot: resp.snapshot, theme: theme, client: effectiveClient, anchorMoved: didCommit)
         }
 

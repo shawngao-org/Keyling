@@ -43,6 +43,10 @@ final class CandidateWindowManager {
     private var toastHideWorkItem: DispatchWorkItem?
     private var isAdjustingFrame = false
 
+    static var defaultNormalPanelLevel: NSWindow.Level {
+        NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 3)
+    }
+
     var onSelectCandidate: ((Int) -> Void)?
     var onToggleExpand: (() -> Void)?
 
@@ -58,12 +62,15 @@ final class CandidateWindowManager {
         // Use native macOS window compositor shadow (zero rectangular clipping around rounded corners)
         panel.hasShadow = true
         // IMPORTANT: `isFloatingPanel = true` resets `panel.level` to `.floating` (3) in AppKit,
-        // so it MUST be set BEFORE assigning our high overlay `panel.level`!
+        // so it MUST be set BEFORE assigning `panel.level`!
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
-        panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        // Default to `.popUpMenuWindow + 3` (104) for normal windows — rock-solid across all macOS Spaces,
+        // Full-Screen apps, and Screen Lock / Unlock, and dynamically elevated to 1005+ ONLY when the active
+        // client itself sits on a screenshot/popup overlay (`resolveWindowLevel`).
+        panel.level = Self.defaultNormalPanelLevel
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.ignoresMouseEvents = false
 
         containerView = FirstMouseContainerView(frame: NSRect(x: 0, y: 0, width: 220, height: 52))
@@ -110,10 +117,16 @@ final class CandidateWindowManager {
             return
         }
 
-        // During a continuous composition session, characterIndex 0 (start of marked text) stays anchored,
-        // so reuse `lastAnchorRect` and skip synchronous cross-process IMK XPC caret RPCs (2-8ms each in Electron/Qt!).
-        // Re-query immediately when a partial commit moved the caret forward (`anchorMoved == true`).
-        let isContinuingComposition = !anchorMoved && hasSessionAnchor && wasVisible && wasComposing && !snapshot.preedit.isEmpty
+        // During a continuous composition session, reuse `lastAnchorRect` after the 2nd character so fast long-sentence
+        // typing skips synchronous cross-process IMK XPC caret RPCs (2-8ms each in Electron/Qt!).
+        // Always re-query on the 1st AND 2nd characters (`snapshot.preedit.count <= 2`) because Chromium, Electron,
+        // and JetBrains JBR send async IPC to their renderer on keystroke #1 and only report the updated live caret
+        // rect (`ImeCompositionRangeChanged`) by keystroke #2!
+        let isContinuingComposition = !anchorMoved
+            && hasSessionAnchor
+            && wasVisible
+            && wasComposing
+            && snapshot.preedit.count > 2
         if !isContinuingComposition {
             let levelInfo = Self.resolveWindowLevel(for: client)
             activeClientIsHighOverlay = levelInfo.isHighOverlay
@@ -132,9 +145,7 @@ final class CandidateWindowManager {
         }
 
         syncRootViewAndLayout(snapshot: snapshot, theme: theme, wasVisible: wasVisible)
-        if !panel.isVisible || !isContinuingComposition || activeClientIsHighOverlay {
-            panel.orderFrontRegardless()
-        }
+        panel.orderFrontRegardless()
 
         // Auto-dismiss standalone toast notifications (e.g. 中文 / EN switch badge) after 0.9s
         if snapshot.preedit.isEmpty && snapshot.status_toast != nil {
@@ -158,6 +169,16 @@ final class CandidateWindowManager {
             return
         }
         syncRootViewAndLayout(snapshot: snapshot, theme: theme, wasVisible: wasVisible)
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func resetAfterWakeOrUnlock() {
+        hide()
+        if panel.level != Self.defaultNormalPanelLevel {
+            panel.level = Self.defaultNormalPanelLevel
+        }
     }
 
     func hide() {
@@ -346,24 +367,35 @@ final class CandidateWindowManager {
         return NSPoint(x: floor(x), y: floor(y))
     }
 
-    // MARK: - Window Level Resolution (Above Screenshot Overlays & Full-Screen Windows)
+    // MARK: - Window Level Resolution (Normal Spaces + Screenshot Overlays)
 
-    /// Computes a safe `NSWindow.Level` guaranteed to float above QQ/WeChat screenshot overlays
-    /// (`screenSaver` = 1000+), Spotlight/Raycast popups, modal sheets, and shielded full-screen windows,
-    /// while staying below the hardware cursor layer unless the client itself sits at `maximumWindow`.
+    /// Adaptive `NSWindow.Level` resolver:
+    /// - For normal application windows (`clientLevel < popUpMenuWindow`, i.e. `< 101`), uses `.popUpMenuWindow + 3` (`104`),
+    ///   staying completely out of macOS WindowServer's `CGShieldingWindowLevel()` lock-screen shield band so the panel
+    ///   NEVER gets suppressed across Full-Screen Spaces, dual monitors, or Screen Lock / Unlock.
+    /// - When the host client itself sits at an overlay level (`>= 101`, such as QQ/WeChat screenshot annotation canvas at `101`
+    ///   with toolbar at `1000` `.screenSaverWindow`, or Spotlight/Raycast overlays), dynamically elevates above `.screenSaverWindow`
+    ///   (`max(1005, clientLevel + 2)`) so inline annotations always see the candidate panel.
     static func resolveWindowLevel(for client: Any?) -> (level: NSWindow.Level, isHighOverlay: Bool) {
-        let shieldFloor = Int64(CGShieldingWindowLevel()) + 1
-        let maxAllowed = Int64(CGWindowLevelForKey(.maximumWindow))
-        let screenSaverThreshold = Int64(CGWindowLevelForKey(.screenSaverWindow))
+        let normalLevel = Int64(CGWindowLevelForKey(.popUpMenuWindow)) + 3
+        let popUpThreshold = Int64(CGWindowLevelForKey(.popUpMenuWindow))
+        let screenSaverFloor = Int64(CGWindowLevelForKey(.screenSaverWindow)) + 5
+        let maxAllowed = Int64(CGWindowLevelForKey(.maximumWindow)) - 2
 
         var clientLevel: Int64 = 0
         if let textInput = client as? IMKTextInput {
             clientLevel = Int64(textInput.windowLevel())
         }
-        let target = min(maxAllowed, max(shieldFloor, clientLevel + 2))
+        if clientLevel >= popUpThreshold {
+            let elevated = min(maxAllowed, max(screenSaverFloor, clientLevel + 2))
+            return (
+                level: NSWindow.Level(rawValue: Int(elevated)),
+                isHighOverlay: true
+            )
+        }
         return (
-            level: NSWindow.Level(rawValue: Int(target)),
-            isHighOverlay: clientLevel >= screenSaverThreshold
+            level: NSWindow.Level(rawValue: Int(normalLevel)),
+            isHighOverlay: false
         )
     }
 
@@ -428,8 +460,23 @@ final class CandidateWindowManager {
         if abs(rect.origin.x) <= 1 && abs(rect.origin.y) <= 1 {
             return false
         }
+        let screens = NSScreen.screens
+        // On multi-monitor setups, uninitialized widget-local coordinates like `(12, 24)` on a secondary display
+        // (`x < 0`) accidentally fall inside the primary display's bottom-left `(0, 0, W, H)` corner, stranding the
+        // candidate panel on the wrong monitor! Reject near-zero `(0..36, 0..36)` zero-width rects when the mouse
+        // cursor is clearly on a different display.
+        if screens.count > 1
+            && rect.origin.x >= 0 && rect.origin.x <= 36
+            && rect.origin.y >= 0 && rect.origin.y <= 36
+            && rect.size.width <= 1 {
+            let mouse = NSEvent.mouseLocation
+            if let mouseScreen = screens.first(where: { $0.frame.contains(mouse) }),
+               !mouseScreen.frame.insetBy(dx: -8, dy: -8).contains(rect.origin) {
+                return false
+            }
+        }
         // Ensure point lies within or reasonably near at least one connected screen
-        for s in NSScreen.screens {
+        for s in screens {
             if s.frame.insetBy(dx: -80, dy: -80).contains(rect.origin) {
                 return true
             }

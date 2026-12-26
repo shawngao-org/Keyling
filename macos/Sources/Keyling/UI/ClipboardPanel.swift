@@ -179,8 +179,8 @@ final class ClipboardPanelManager {
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
-        panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        panel.level = CandidateWindowManager.defaultNormalPanelLevel
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.ignoresMouseEvents = false
 
         hostingView = FirstMouseHostingView(rootView: ClipboardHistoryPanelView(model: viewModel))
