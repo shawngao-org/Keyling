@@ -75,6 +75,8 @@ enum L10nKey {
     case schemeSogou
     case schemeZhinengAbc
     case toggleJianpin
+    case toggleChineseMixedEnglish
+    case hintChineseMixedEnglish
 
     // General Tab — Layout & Appearance
     case secAppearance
@@ -100,11 +102,47 @@ enum L10nKey {
     case labelClipboardMaxItems
     case btnClearClipboardHistory
     case statusClipboardCleared
+    case prefsClipboardGlobalReady
+    case prefsClipboardGlobalNeedsAx
+    case btnGrantAccessibility
 
     // General Tab — Fuzzy Pinyin
     case secFuzzyPinyin
     case toggleFuzzyPinyin
     case btnSaveFuzzy
+    case fuzzyPresetsLabel
+    case fuzzyPresetDefault
+    case fuzzyPresetSouthern
+    case fuzzyPresetSouthwest
+    case fuzzyPresetCantoneseMin
+    case fuzzyPresetClearAll
+    case fuzzyCatInitials
+    case fuzzyCatFinals
+    case fuzzyCatSyllables
+    case fuzzyCustomTitle
+    case fuzzyCustomSubtitle
+    case fuzzyPlaceholderFrom
+    case fuzzyPlaceholderTo
+    case fuzzyDirBidirectional
+    case fuzzyDirUnidirectional
+    case fuzzyScopeAuto
+    case fuzzyScopeInitial
+    case fuzzyScopeFinal
+    case fuzzyScopeSyllable
+    case fuzzyPlaceholderNote
+    case fuzzyBtnAddRule
+    case fuzzyBtnUpdateRule
+    case fuzzyBtnCancelEdit
+    case fuzzyBtnBatchImport
+    case fuzzyBtnClearCustom
+    case fuzzyEmptyCustom
+    case fuzzyErrInvalidChars
+    case fuzzyErrIdentical
+    case fuzzyErrDuplicate
+    case fuzzyBatchSheetTitle
+    case fuzzyBatchSheetHint
+    case fuzzyBtnImportConfirm
+    case fuzzyBatchNoValidRules
 
     // Learning Tab
     case secTranslation
@@ -249,9 +287,15 @@ enum L10nKey {
     case btnSyncNow
     case toggleAutoSync
     case labelSyncInterval
+    case interval12h
     case interval24h
     case interval7d
     case interval30d
+    case toggleSourceWanxiang
+    case toggleSourceZhwiki
+    case toggleSourcePhrasePinyin
+    case placeholderCustomDictUrl
+    case btnAddCustomDictUrl
     case labelGboardDict
     case btnImportGboard
     case btnExportGboard
@@ -287,6 +331,9 @@ enum L10nKey {
     case clipboardEmptyTitle
     case clipboardEmptyDesc
     case clipboardFooterHint
+    case clipboardPermBannerText
+    case clipboardPermGrantBtn
+    case clipboardCopiedToast
 
     // Software Updates (GitHub Releases)
     case secUpdates
@@ -489,11 +536,23 @@ final class L10n: ObservableObject {
         }
     }
 
-    func dictStatsLine(lexicon: Int, bilingual: Int) -> String {
+    func dictStatsLine(lexicon: Int, bilingual: Int, bigrams: Int = 0) -> String {
         switch locale {
-        case .zhHans: return "已加载 \(lexicon) 拼音词条 · \(bilingual) 双语词条"
-        case .en: return "Loaded \(lexicon) Pinyin entries · \(bilingual) bilingual entries"
-        case .ja: return "ピンイン \(lexicon) 語 · 対訳 \(bilingual) 語を読み込み済み"
+        case .zhHans:
+            if bigrams > 0 {
+                return "已加载 \(lexicon) 拼音词条 · \(bilingual) 双语词条 · \(bigrams) 组词搭配"
+            }
+            return "已加载 \(lexicon) 拼音词条 · \(bilingual) 双语词条"
+        case .en:
+            if bigrams > 0 {
+                return "Loaded \(lexicon) Pinyin entries · \(bilingual) bilingual · \(bigrams) bigrams"
+            }
+            return "Loaded \(lexicon) Pinyin entries · \(bilingual) bilingual entries"
+        case .ja:
+            if bigrams > 0 {
+                return "ピンイン \(lexicon) 語 · 対訳 \(bilingual) 語 · 連接 \(bigrams) 組を読み込み済み"
+            }
+            return "ピンイン \(lexicon) 語 · 対訳 \(bilingual) 語を読み込み済み"
         }
     }
 
@@ -537,6 +596,48 @@ final class L10n: ObservableObject {
         case "sogou": return t(.schemeSogou)
         case "zhineng_abc": return t(.schemeZhinengAbc)
         default: return t(.schemeFullPinyin)
+        }
+    }
+
+    func fuzzyResolvedScopePill(resolvedLabel: String, isAuto: Bool) -> String {
+        guard isAuto else { return resolvedLabel }
+        switch locale {
+        case .zhHans: return "\(resolvedLabel) (自动)"
+        case .en: return "\(resolvedLabel) (Auto)"
+        case .ja: return "\(resolvedLabel) (自動)"
+        }
+    }
+
+    func fuzzyPreviewLine(ruleText: String, scopeLabel: String) -> String {
+        switch locale {
+        case .zhHans: return "预览：\(ruleText) · 作用范围：\(scopeLabel)"
+        case .en: return "Preview: \(ruleText) · Scope: \(scopeLabel)"
+        case .ja: return "プレビュー：\(ruleText) · 適用範囲：\(scopeLabel)"
+        }
+    }
+
+    func fuzzyBatchDetectedCount(_ count: Int) -> String {
+        switch locale {
+        case .zhHans: return "已识别 \(count) 条有效规则"
+        case .en: return "\(count) valid rule\(count == 1 ? "" : "s") detected"
+        case .ja: return "有効なルール \(count) 件を認識"
+        }
+    }
+
+    func statusFuzzyBatchImported(count: Int, skipped: Int) -> String {
+        switch locale {
+        case .zhHans:
+            return skipped > 0
+                ? "已导入 \(count) 条自定义模糊音（跳过 \(skipped) 条无效规则）"
+                : "已导入 \(count) 条自定义模糊音"
+        case .en:
+            return skipped > 0
+                ? "Imported \(count) custom fuzzy rules (\(skipped) invalid skipped)"
+                : "Imported \(count) custom fuzzy rules"
+        case .ja:
+            return skipped > 0
+                ? "カスタムあいまい音を \(count) 件インポートしました（無効 \(skipped) 件をスキップ）"
+                : "カスタムあいまい音を \(count) 件インポートしました"
         }
     }
 
@@ -586,6 +687,8 @@ final class L10n: ObservableObject {
         case .schemeSogou: return "搜狗双拼"
         case .schemeZhinengAbc: return "智能ABC双拼"
         case .toggleJianpin: return "启用简拼与简全混拼"
+        case .toggleChineseMixedEnglish: return "启用中文模式下英文单词混输与补全"
+        case .hintChineseMixedEnglish: return "支持在全拼或双拼下直接输入大写开头的英文（如 Book、iPhone、GitHub、API）或常见小写英文单词，实时展示中文释义与音标。"
 
         case .secAppearance: return "候选栏外观"
         case .labelCandidateLayout: return "候选词布局"
@@ -607,10 +710,46 @@ final class L10n: ObservableObject {
         case .labelClipboardMaxItems: return "最大保存条数"
         case .btnClearClipboardHistory: return "清空剪贴板历史"
         case .statusClipboardCleared: return "已清空剪贴板历史"
+        case .prefsClipboardGlobalReady: return "全局热键已启用 · 辅助功能已授权（在系统 ABC 等任意输入法下均可呼出并自动粘贴）"
+        case .prefsClipboardGlobalNeedsAx: return "全局热键已启用 · 未授权辅助功能（在系统 ABC 等其他输入法下呼出并选择后将自动复制到剪贴板，授权后可直接自动粘贴）"
+        case .btnGrantAccessibility: return "授权辅助功能..."
 
         case .secFuzzyPinyin: return "模糊音"
         case .toggleFuzzyPinyin: return "启用模糊音匹配"
         case .btnSaveFuzzy: return "保存模糊音设置"
+        case .fuzzyPresetsLabel: return "快捷预设"
+        case .fuzzyPresetDefault: return "常用默认"
+        case .fuzzyPresetSouthern: return "南方/江淮"
+        case .fuzzyPresetSouthwest: return "川渝/西南"
+        case .fuzzyPresetCantoneseMin: return "粤闽客方言"
+        case .fuzzyPresetClearAll: return "全部清空"
+        case .fuzzyCatInitials: return "声母模糊音"
+        case .fuzzyCatFinals: return "韵母模糊音"
+        case .fuzzyCatSyllables: return "方言音节模糊音"
+        case .fuzzyCustomTitle: return "自定义模糊音映射"
+        case .fuzzyCustomSubtitle: return "支持双向 ↔ 与单向 → 映射（例如单向 z → zh 仅在输入 z 时匹配 zh，输入 zh 不触发 z），适用于声母、韵母或完整音节。"
+        case .fuzzyPlaceholderFrom: return "原拼音"
+        case .fuzzyPlaceholderTo: return "目标拼音"
+        case .fuzzyDirBidirectional: return "双向 ↔"
+        case .fuzzyDirUnidirectional: return "单向 →"
+        case .fuzzyScopeAuto: return "自动识别"
+        case .fuzzyScopeInitial: return "声母"
+        case .fuzzyScopeFinal: return "韵母"
+        case .fuzzyScopeSyllable: return "整音节"
+        case .fuzzyPlaceholderNote: return "备注（可选）"
+        case .fuzzyBtnAddRule: return "添加映射"
+        case .fuzzyBtnUpdateRule: return "保存修改"
+        case .fuzzyBtnCancelEdit: return "取消编辑"
+        case .fuzzyBtnBatchImport: return "批量导入..."
+        case .fuzzyBtnClearCustom: return "清空自定义"
+        case .fuzzyEmptyCustom: return "暂无自定义映射"
+        case .fuzzyErrInvalidChars: return "仅支持 1–6 位英文字母（a–z，ü 可写为 v）"
+        case .fuzzyErrIdentical: return "原拼音与目标拼音不能相同"
+        case .fuzzyErrDuplicate: return "已存在相同作用范围的模糊音映射"
+        case .fuzzyBatchSheetTitle: return "批量导入自定义模糊音"
+        case .fuzzyBatchSheetHint: return "每行或逗号分隔一条规则：使用 = 或 <-> 表示双向（如 wang=huang），使用 > 或 -> 表示单向（如 fong->feng、z>zh），也支持 ^声母、韵母$ 或 Rime derive/^g/k/ 语法，# 后可写备注。"
+        case .fuzzyBtnImportConfirm: return "导入"
+        case .fuzzyBatchNoValidRules: return "未识别到有效的模糊音规则"
 
         case .secTranslation: return "翻译语言与模式"
         case .labelZhTargetLang: return "中文输入 → 目标语言"
@@ -742,13 +881,19 @@ final class L10n: ObservableObject {
 
         case .btnExportAnki: return "导出 Anki TSV"
         case .btnExportCsv: return "导出 CSV"
-        case .secDictSync: return "官方词库同步"
+        case .secDictSync: return "多源词库订阅与定时更新"
         case .btnSyncNow: return "立即同步"
         case .toggleAutoSync: return "定时自动同步"
         case .labelSyncInterval: return "同步周期"
+        case .interval12h: return "每 12 小时"
         case .interval24h: return "每 24 小时"
         case .interval7d: return "每 7 天"
         case .interval30d: return "每 30 天"
+        case .toggleSourceWanxiang: return "万象拼音每日词库（现代热词 · 口语短语 · 多音字，CC-BY-4.0）"
+        case .toggleSourceZhwiki: return "中文维基与网络流行语词库（新词热梗 · 百科词条）"
+        case .toggleSourcePhrasePinyin: return "现代汉语多音词组词库（mozillazg MIT）"
+        case .placeholderCustomDictUrl: return "添加自定义词库 URL（支持 Rime .dict.yaml / .tsv / .gz / .zip）"
+        case .btnAddCustomDictUrl: return "添加订阅"
         case .labelGboardDict: return "Gboard 个人词典"
         case .btnImportGboard: return "导入 TSV..."
         case .btnExportGboard: return "导出 TSV..."
@@ -781,6 +926,9 @@ final class L10n: ObservableObject {
         case .clipboardEmptyTitle: return "暂无剪贴板记录"
         case .clipboardEmptyDesc: return "复制文本或截图后将自动保存在这里"
         case .clipboardFooterHint: return "↑↓ 选择 · Enter/1-9 粘贴 · P 固定 · ⌫ 删除 · Esc 关闭"
+        case .clipboardPermBannerText: return "非当前输入法下自动上屏需辅助功能权限（已支持自动复制后 ⌘V）"
+        case .clipboardPermGrantBtn: return "去开启"
+        case .clipboardCopiedToast: return "已复制到剪贴板，按 ⌘V 粘贴"
 
         case .secUpdates: return "软件更新"
         case .labelCurrentVersion: return "当前版本"
@@ -852,6 +1000,8 @@ final class L10n: ObservableObject {
         case .schemeSogou: return "Sogou Shuangpin"
         case .schemeZhinengAbc: return "Zhineng ABC Shuangpin"
         case .toggleJianpin: return "Enable Initialism & Mixed Pinyin"
+        case .toggleChineseMixedEnglish: return "Mix English Words & Completions in Chinese Mode"
+        case .hintChineseMixedEnglish: return "Type capitalized or camelCase words (e.g. Book, iPhone, GitHub, API) or common lowercase English words directly in Full Pinyin or Shuangpin with live glosses and IPA."
 
         case .secAppearance: return "Candidate Window"
         case .labelCandidateLayout: return "Layout"
@@ -873,10 +1023,46 @@ final class L10n: ObservableObject {
         case .labelClipboardMaxItems: return "Max Saved Items"
         case .btnClearClipboardHistory: return "Clear Clipboard History"
         case .statusClipboardCleared: return "Clipboard history cleared"
+        case .prefsClipboardGlobalReady: return "Global hotkey active · Accessibility granted (triggers & auto-pastes in ABC and all input sources)"
+        case .prefsClipboardGlobalNeedsAx: return "Global hotkey active · Accessibility not granted (copies to clipboard in ABC/other input sources; grant to auto-paste)"
+        case .btnGrantAccessibility: return "Grant Accessibility..."
 
         case .secFuzzyPinyin: return "Fuzzy Pinyin"
         case .toggleFuzzyPinyin: return "Enable Fuzzy Pinyin"
         case .btnSaveFuzzy: return "Save Fuzzy Rules"
+        case .fuzzyPresetsLabel: return "Quick Presets"
+        case .fuzzyPresetDefault: return "Common Default"
+        case .fuzzyPresetSouthern: return "Southern / Jianghuai"
+        case .fuzzyPresetSouthwest: return "Sichuan / Southwest"
+        case .fuzzyPresetCantoneseMin: return "Cantonese / Min / Hakka"
+        case .fuzzyPresetClearAll: return "Clear All"
+        case .fuzzyCatInitials: return "Initials"
+        case .fuzzyCatFinals: return "Finals"
+        case .fuzzyCatSyllables: return "Dialect Syllables"
+        case .fuzzyCustomTitle: return "Custom Fuzzy Mappings"
+        case .fuzzyCustomSubtitle: return "Supports bidirectional ↔ and unidirectional → mappings (e.g. unidirectional z → zh matches zh when typing z, without triggering z when typing zh) across initials, finals, or full syllables."
+        case .fuzzyPlaceholderFrom: return "From"
+        case .fuzzyPlaceholderTo: return "To"
+        case .fuzzyDirBidirectional: return "Bidirectional ↔"
+        case .fuzzyDirUnidirectional: return "One-way →"
+        case .fuzzyScopeAuto: return "Auto"
+        case .fuzzyScopeInitial: return "Initial"
+        case .fuzzyScopeFinal: return "Final"
+        case .fuzzyScopeSyllable: return "Syllable"
+        case .fuzzyPlaceholderNote: return "Note (optional)"
+        case .fuzzyBtnAddRule: return "Add"
+        case .fuzzyBtnUpdateRule: return "Update"
+        case .fuzzyBtnCancelEdit: return "Cancel"
+        case .fuzzyBtnBatchImport: return "Batch Import..."
+        case .fuzzyBtnClearCustom: return "Clear Custom"
+        case .fuzzyEmptyCustom: return "No custom mappings yet"
+        case .fuzzyErrInvalidChars: return "Use 1–6 ASCII letters (a–z; write v for ü)"
+        case .fuzzyErrIdentical: return "From and To Pinyin cannot be identical"
+        case .fuzzyErrDuplicate: return "A mapping with the same pair and scope already exists"
+        case .fuzzyBatchSheetTitle: return "Batch Import Custom Fuzzy Mappings"
+        case .fuzzyBatchSheetHint: return "One rule per line or comma-separated: use = or <-> for bidirectional (e.g. wang=huang), > or -> for one-way (e.g. fong->feng, z>zh). Also supports ^initial, final$, or Rime derive/^g/k/ syntax, with optional # notes."
+        case .fuzzyBtnImportConfirm: return "Import"
+        case .fuzzyBatchNoValidRules: return "No valid fuzzy Pinyin rules detected"
 
         case .secTranslation: return "Translation Languages & Mode"
         case .labelZhTargetLang: return "Chinese Input → Target"
@@ -1008,13 +1194,19 @@ final class L10n: ObservableObject {
 
         case .btnExportAnki: return "Export Anki TSV"
         case .btnExportCsv: return "Export CSV"
-        case .secDictSync: return "Dictionary Sync"
+        case .secDictSync: return "Multi-Source Dictionary Sync"
         case .btnSyncNow: return "Sync Now"
         case .toggleAutoSync: return "Auto Sync"
         case .labelSyncInterval: return "Interval"
+        case .interval12h: return "Every 12 Hours"
         case .interval24h: return "Every 24 Hours"
         case .interval7d: return "Every 7 Days"
         case .interval30d: return "Every 30 Days"
+        case .toggleSourceWanxiang: return "Wanxiang Daily Lexicon (modern phrases, idioms & polyphones, CC-BY-4.0)"
+        case .toggleSourceZhwiki: return "Chinese Wiktionary & Web Slang Lexicon"
+        case .toggleSourcePhrasePinyin: return "Modern Phrase Pinyin Lexicon (mozillazg MIT)"
+        case .placeholderCustomDictUrl: return "Add custom dictionary URL (Rime .dict.yaml / .tsv / .gz / .zip)"
+        case .btnAddCustomDictUrl: return "Add Source"
         case .labelGboardDict: return "Gboard Personal Dictionary"
         case .btnImportGboard: return "Import TSV..."
         case .btnExportGboard: return "Export TSV..."
@@ -1047,6 +1239,9 @@ final class L10n: ObservableObject {
         case .clipboardEmptyTitle: return "Clipboard history is empty"
         case .clipboardEmptyDesc: return "Copied text and screenshots will appear here automatically"
         case .clipboardFooterHint: return "↑↓ Move · Enter/1-9 Paste · P Pin · ⌫ Delete · Esc Close"
+        case .clipboardPermBannerText: return "Grant Accessibility to auto-paste when another input source is active (copied for ⌘V)"
+        case .clipboardPermGrantBtn: return "Enable"
+        case .clipboardCopiedToast: return "Copied to clipboard — press ⌘V to paste"
 
         case .secUpdates: return "Software Updates"
         case .labelCurrentVersion: return "Current Version"
@@ -1118,6 +1313,8 @@ final class L10n: ObservableObject {
         case .schemeSogou: return "Sogou 双ピン"
         case .schemeZhinengAbc: return "智能ABC双ピン"
         case .toggleJianpin: return "簡ピン・混在入力を有効にする"
+        case .toggleChineseMixedEnglish: return "中国語モードでの英単語混在入力・補完を有効にする"
+        case .hintChineseMixedEnglish: return "全ピン・双ピン入力中に大文字始まりの英単語（Book、iPhone、GitHub、API など）や一般的な英単語をそのまま入力し、訳語と発音記号を表示します。"
 
         case .secAppearance: return "候補ウインドウ"
         case .labelCandidateLayout: return "候補レイアウト"
@@ -1139,10 +1336,46 @@ final class L10n: ObservableObject {
         case .labelClipboardMaxItems: return "最大保存件数"
         case .btnClearClipboardHistory: return "クリップボード履歴を消去"
         case .statusClipboardCleared: return "クリップボード履歴を消去しました"
+        case .prefsClipboardGlobalReady: return "グローバルホットキー有効 · アクセシビリティ許可済み（ABC 等の全入力ソースで呼出・自動貼付可能）"
+        case .prefsClipboardGlobalNeedsAx: return "グローバルホットキー有効 · アクセシビリティ未許可（ABC 等の他入力ソースではコピーのみ、許可で自動貼付）"
+        case .btnGrantAccessibility: return "アクセシビリティを許可..."
 
         case .secFuzzyPinyin: return "あいまいピンイン"
         case .toggleFuzzyPinyin: return "あいまい音を有効にする"
         case .btnSaveFuzzy: return "設定を保存"
+        case .fuzzyPresetsLabel: return "クイックプリセット"
+        case .fuzzyPresetDefault: return "常用デフォルト"
+        case .fuzzyPresetSouthern: return "南方・江淮"
+        case .fuzzyPresetSouthwest: return "川渝・西南"
+        case .fuzzyPresetCantoneseMin: return "広東・閩・客家"
+        case .fuzzyPresetClearAll: return "すべて解除"
+        case .fuzzyCatInitials: return "声母（子音）"
+        case .fuzzyCatFinals: return "韻母（母音・鼻音）"
+        case .fuzzyCatSyllables: return "方言音節ペア"
+        case .fuzzyCustomTitle: return "カスタムあいまい音マッピング"
+        case .fuzzyCustomSubtitle: return "双方向 ↔ と片方向 → のマッピングに対応（例：片方向 z → zh は z 入力時のみ zh にマッチし、zh 入力時は z を展開しません）。声母・韻母・音節全体に適用できます。"
+        case .fuzzyPlaceholderFrom: return "元の音"
+        case .fuzzyPlaceholderTo: return "変換先"
+        case .fuzzyDirBidirectional: return "双方向 ↔"
+        case .fuzzyDirUnidirectional: return "片方向 →"
+        case .fuzzyScopeAuto: return "自動判別"
+        case .fuzzyScopeInitial: return "声母"
+        case .fuzzyScopeFinal: return "韻母"
+        case .fuzzyScopeSyllable: return "音節"
+        case .fuzzyPlaceholderNote: return "メモ（任意）"
+        case .fuzzyBtnAddRule: return "追加"
+        case .fuzzyBtnUpdateRule: return "変更を保存"
+        case .fuzzyBtnCancelEdit: return "キャンセル"
+        case .fuzzyBtnBatchImport: return "一括インポート..."
+        case .fuzzyBtnClearCustom: return "カスタムを消去"
+        case .fuzzyEmptyCustom: return "カスタムマッピングはまだありません"
+        case .fuzzyErrInvalidChars: return "1〜6文字の英字（a–z、ü は v）を入力してください"
+        case .fuzzyErrIdentical: return "元の音と変換先に同じピンインは指定できません"
+        case .fuzzyErrDuplicate: return "同じ組み合わせ・適用範囲のマッピングが既に存在します"
+        case .fuzzyBatchSheetTitle: return "カスタムあいまい音の一括インポート"
+        case .fuzzyBatchSheetHint: return "1行またはカンマ区切りで1ルール：双方向は = または <->（例: wang=huang）、片方向は > または ->（例: fong->feng、z>zh）。^声母、韻母$、Rime の derive/^g/k/ 構文、# 以降のメモにも対応しています。"
+        case .fuzzyBtnImportConfirm: return "インポート"
+        case .fuzzyBatchNoValidRules: return "有効なあいまい音ルールが見つかりませんでした"
 
         case .secTranslation: return "翻訳言語とモード"
         case .labelZhTargetLang: return "中国語入力 → 翻訳先"
@@ -1274,13 +1507,19 @@ final class L10n: ObservableObject {
 
         case .btnExportAnki: return "Anki TSV 書き出し"
         case .btnExportCsv: return "CSV 書き出し"
-        case .secDictSync: return "公式辞書同期"
+        case .secDictSync: return "マルチソース辞書同期"
         case .btnSyncNow: return "今すぐ同期"
         case .toggleAutoSync: return "自動同期"
         case .labelSyncInterval: return "同期間隔"
+        case .interval12h: return "12 時間ごと"
         case .interval24h: return "24 時間ごと"
         case .interval7d: return "7 日ごと"
         case .interval30d: return "30 日ごと"
+        case .toggleSourceWanxiang: return "万象ピンイン日次辞書（現代語・成語・多音字、CC-BY-4.0）"
+        case .toggleSourceZhwiki: return "中国語ウィクショナリー・ネット流行語辞書"
+        case .toggleSourcePhrasePinyin: return "現代中国語フレーズピンイン辞書（mozillazg MIT）"
+        case .placeholderCustomDictUrl: return "カスタム辞書 URL を追加（Rime .dict.yaml / .tsv / .gz / .zip）"
+        case .btnAddCustomDictUrl: return "購読追加"
         case .labelGboardDict: return "Gboard ユーザー辞書"
         case .btnImportGboard: return "TSV 読み込み..."
         case .btnExportGboard: return "TSV 書き出し..."
@@ -1313,6 +1552,9 @@ final class L10n: ObservableObject {
         case .clipboardEmptyTitle: return "履歴はまだありません"
         case .clipboardEmptyDesc: return "テキストや画像をコピーするとここに表示されます"
         case .clipboardFooterHint: return "↑↓ 選択 · Enter/1-9 貼付 · P ピン留め · ⌫ 削除 · Esc 閉じる"
+        case .clipboardPermBannerText: return "他の入力ソース使用時の自動貼付にはアクセシビリティ権限が必要です（⌘V 用にコピー済み）"
+        case .clipboardPermGrantBtn: return "許可する"
+        case .clipboardCopiedToast: return "クリップボードにコピーしました（⌘V で貼り付け）"
 
         case .secUpdates: return "ソフトウェアアップデート"
         case .labelCurrentVersion: return "現在のバージョン"

@@ -55,7 +55,9 @@ If **Keyling** does not appear in the menu bar immediately after installation:
 make uninstall
 
 # System-level install (.pkg)
+launchctl bootout "gui/$(id -u)/com.keyling.inputmethod.agent" 2>/dev/null || true
 killall Keyling KeylingPreferences 2>/dev/null || true
+sudo rm -f "/Library/LaunchAgents/com.keyling.inputmethod.agent.plist"
 sudo rm -rf "/Library/Input Methods/Keyling.app"
 ```
 
@@ -81,11 +83,15 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 | Switch ZH / EN mode | Tap `Shift` | Tap `Shift` |
 | Switch Traditional / AI mode | `Ctrl+T` | `Ctrl+T` |
 | Toggle punctuation width | `Ctrl+.` | `Ctrl+.` |
-| Toggle clipboard history | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
+| Toggle clipboard history (global, incl. ABC) | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 
 ### Input Engine & Dictionaries
 
-- **Pinyin schemes**: Full Pinyin plus five Shuangpin layouts (Xiaohe, Microsoft, Ziranma, Sogou, Zhineng ABC), initialism and mixed Jianpin (`zg` → 中国, `zgren` → 中国人), per-pair fuzzy Pinyin, adjacency/transposition typo tolerance, Viterbi N-gram sentence decoding, and dynamic frequency promotion.
+- **Pinyin schemes & sentence engine**: Full Pinyin plus five Shuangpin layouts (Xiaohe, Microsoft, Ziranma, Sogou, Zhineng ABC), up to 8-syllable initialism and mixed Jianpin (`zg` → 中国, `zgwt` → 这个问题, `sgsrf` → 搜狗输入法), trailing-syllable prefix prediction (`gengxi` → 更新, `dabuda` → 达不到), colloquial reading tolerance (`jiaose` → 角色, `shuifu` → 说服), typo tolerance, and Viterbi sentence decoding backed by 140k+ bigrams with subword backoff and dynamic frequency promotion.
+- **Mixed English typing & completions in Chinese mode** (works across Full Pinyin and all five Shuangpin layouts; toggleable in Preferences): Without switching input modes, directly recognizes uppercase, TitleCase, camelCase, and ALL-CAPS inputs (`Book`, `iPhone`, `macOS`, `GitHub`, `API`, as well as mixed CJK terms like `Bzhan` → `B站`, `UPzhu` → `UP主`, `Upan` → `U盘`) alongside common lowercase English words (`book`, `hello`, `python`, `docker`), with `Space` / `Enter` commit and automatic English → Chinese meaning & IPA preview when an English candidate is highlighted.
+- **Fuzzy Pinyin & custom mappings** (works across Full Pinyin and Shuangpin):
+  - 31 built-in rules & regional presets: covers initials (`z/c/s ↔ zh/ch/sh`, `l ↔ n`, `f ↔ h`, `r ↔ l`, `r ↔ y`, `g ↔ k`, `b ↔ p`, `d ↔ t`, palatal-sibilant `j/q/x ↔ z/c/s`), finals (`an/en/in/ian/uan ↔ ang/eng/ing/iang/uang`, `eng ↔ ong`, `un ↔ ong`, `in ↔ en`, `uo ↔ o`, `ai ↔ ei`, `ao ↔ ou`, `iong ↔ un`), and dialect syllables (`wang ↔ huang`, `fei ↔ hui`, `fu ↔ hu`, `fen ↔ hun`, `fa ↔ hua`, `feng ↔ hong`), with quick presets for Southern, Southwestern, and Cantonese/Min accents.
+  - Custom rule management: add, edit, toggle, or delete arbitrary initial, final, or full-syllable mappings in Preferences, choose bidirectional (`↔`) or one-way (`→`, e.g. `z → zh` or `fong → feng`) directionality, and bulk-import plain-text pairs or Rime `derive` rules.
 - **`u`-mode stroke & radical-split input**: Start with `u` for five-stroke input (`h` 一, `s` 丨, `p` 丿, `n`/`d` 丶, `z` 乙, e.g. `uhspn` → `木`) or radical composition (`uhuohuohuo` → `焱`, `uriyue` → `明`), with tone-marked Pinyin shown next to each character (use `uu` or `u'` in Shuangpin schemes where `u` maps to `sh`).
 - **Emoji input**: Contextual emoji candidates in both Chinese and English modes (e.g. `kaixin` → `😄`, `coffee` → `☕`, `emoji`/`biaoqing`), plus `:keyword` search in English mode (e.g. `:fire` → `🔥`).
 - **Multilingual date & time quick inputs**: Locale-aware quick insertion for Simplified/Traditional Chinese, English, Japanese, Korean, French, German, Spanish, and Russian, automatically surfacing your active learning target language's format alongside the primary locale:
@@ -99,9 +105,9 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 | Timestamp / ISO | `sjc` / `shijianchuo` | `timestamp` / `isodate` / `:iso` | `1797827265`, `2026-12-21T12:27:45+08:00` |
 | Other languages | `rqja`, `sjde`, `rqsjfr`, `xqko` (suffixes: `tw`/`en`/`ja`/`ko`/`fr`/`de`/`es`/`ru`) | Native triggers: `hiduke`/`jikan` (JA), `naljja`/`sigan` (KO), `datum`/`uhrzeit` (DE), `fecha`/`hora` (ES), `aujourdhui`/`heure` (FR), `segodnya`/`vremya` (RU); or colon commands `:date-ja`, `:time de`, `:datetime-fr` | `令和8年12月21日`, `2026년 12월 21일`, `21.12.2026, 12:27 Uhr`, `21 décembre 2026`, `21 de diciembre de 2026`, `21 декабря 2026 г.` |
 
-- **Clipboard history (Win+V style)**: Press `Ctrl+Shift+V` (customizable) or use the top input menu to open a floating themed clipboard history panel near the caret. Captures text and screenshots locally in SQLite (WAL), supports deduplication, pinning (`P`), deletion (`⌫`), clearing unpinned items, `↑`/`↓` + `Enter` / `1-9` / mouse click pasting, and automatically ignores concealed/transient password-manager entries.
+- **Clipboard history (Win+V style, system-wide)**: Starts automatically at login so `Ctrl+Shift+V` (customizable) or the top input menu opens a floating themed clipboard history panel near the caret **across all input sources** (including macOS built-in `ABC`). Captures text and screenshots locally in SQLite (WAL), supports deduplication, pinning (`P`), deletion (`⌫`), and clearing unpinned items; selecting an item via `↑`/`↓` + `Enter`, `1-9`, or mouse click automatically pastes when Keyling is active or Accessibility is enabled (with automatic copy-to-clipboard fallback for `⌘V` otherwise), and automatically ignores concealed/transient password-manager entries.
 - **Punctuation & auto-pairing**: Automatic full-width Chinese punctuation (preserving decimal points such as `3.14`); bracket/quote auto-pairing across all languages with paired Backspace deletion of empty pairs.
-- **Dictionaries**: Background loading and scheduled sync of Google AOSP Pinyin 65k and CC-CEDICT, plus Google Gboard personal dictionary TSV import/export and persistent user-coined words.
+- **Multi-source dictionaries & scheduled sync**: Ships with 430k+ modern Simplified Chinese Pinyin entries, 140k+ bigram transitions, and 100k+ bilingual entries. Runs background HTTP `ETag` / `Last-Modified` incremental sync every 12h / 24h / 7d / 30d across living open-source feeds (Rime Wanxiang daily lexicon, Chinese Wiktionary & web slang, `mozillazg/phrase-pinyin-data`, Google AOSP Pinyin 65k, and CC-CEDICT), and supports subscribing to custom Rime `.dict.yaml` / `.tsv` / `.zip` URLs alongside Google Gboard personal dictionary TSV import/export.
 
 ### Translation & Learning
 
@@ -120,7 +126,7 @@ All global shortcuts can be customized under **Preferences → Shortcuts**.
 ├── config.json           # Main configuration
 ├── plugin_settings.json  # Plugin enabled states & API keys (chmod 0600)
 ├── keyling_user.db       # SQLite (WAL) user frequencies, coined words, bigrams, vocabulary
-├── dicts/                # Synced Google 65k / CC-CEDICT files
+├── dicts/                # Incremental multi-source synced dictionaries & ETag cache
 ├── bergamot/             # Optional downloaded Mozilla Bergamot offline NMT models
 ├── themes/               # Imported or custom themes
 └── plugins/              # Custom translation plugins (.json / .js)
@@ -243,7 +249,7 @@ Keyling.app (LSBackgroundOnly IMK Daemon)      KeylingPreferences.app (Standalon
 | Path | Responsibility |
 | --- | --- |
 | `crates/llime-engine` | Static lexicon, DAT index, Pinyin/Shuangpin/fuzzy/typo engine, Viterbi decoder, English completion |
-| `crates/llime-storage` | Background-thread SQLite WAL persistence, official dictionary sync |
+| `crates/llime-storage` | Background-thread SQLite WAL persistence, multi-source ETag dictionary sync |
 | `crates/llime-theme` | Theme JSON/YAML schema, pre-import validation, `.lltheme` import/export |
 | `crates/llime-plugin` | Declarative HTTP runtime, `boa_engine` JS sandbox, persisted plugin settings |
 | `crates/llime-translate` | Sync local lookup + Tokio async translation + offline gate |
@@ -310,4 +316,10 @@ The Rust workspace has no macOS dependency. Run `cargo build --release -p llime-
 
 ## License
 
-MIT
+Source code is licensed under **MIT**. Upstream dictionary datasets bundled or optionally synced at runtime retain their respective open-source licenses:
+
+- [amzxyz/rime_wanxiang](https://github.com/amzxyz/rime_wanxiang) & [amzxyz/RIME-LMDG](https://github.com/amzxyz/RIME-LMDG) — `CC-BY-4.0`
+- [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) & [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) — `MIT`
+- [thunlp/THUOCL](https://github.com/thunlp/THUOCL) & [fxsjy/jieba](https://github.com/fxsjy/jieba) — `MIT`
+- Google AOSP `PinyinIME` — `Apache-2.0`
+- MDBG `CC-CEDICT` & [felixonmars/fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki) (bilingual glosses & optional runtime sync) — `CC-BY-SA-4.0`

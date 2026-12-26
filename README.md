@@ -55,7 +55,9 @@ make install
 make uninstall
 
 # 系统目录安装（.pkg 安装）
+launchctl bootout "gui/$(id -u)/com.keyling.inputmethod.agent" 2>/dev/null || true
 killall Keyling KeylingPreferences 2>/dev/null || true
+sudo rm -f "/Library/LaunchAgents/com.keyling.inputmethod.agent.plist"
 sudo rm -rf "/Library/Input Methods/Keyling.app"
 ```
 
@@ -81,11 +83,15 @@ sudo rm -rf "/Library/Input Methods/Keyling.app"
 | 中 / 英模式切换 | 单击 `Shift` | 单击 `Shift` |
 | 切换传统 / AI 翻译 | `Ctrl+T` | `Ctrl+T` |
 | 切换全角 / 半角标点 | `Ctrl+.` | `Ctrl+.` |
-| 打开 / 关闭剪贴板历史 | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
+| 打开 / 关闭剪贴板历史（全局，含 ABC） | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 
 ### 输入与词库
 
-- **拼音方案**：支持全拼，以及小鹤、微软、自然码、搜狗、智能 ABC 五种双拼；支持简拼与简全混拼（如 `zg` → 中国、`zgren` → 中国人）、按项开关的模糊音（平翘舌、前后鼻音、`l/n`、`f/h`）、常见邻键/换位纠错，以及基于 Viterbi N-gram 的整句组词与动态调频。
+- **拼音方案与组词引擎**：支持全拼，以及小鹤、微软、自然码、搜狗、智能 ABC 五种双拼；支持最长 8 音节简拼与简全混拼（如 `zg` → 中国、`zgwt` → 这个问题、`sgsrf` → 搜狗输入法）、末音节边打边出预测（如 `gengxi` → 更新、`dabuda` → 达不到）、常见口语异读容错（如 `jiaose` → 角色、`shuifu` → 说服）、邻键/换位纠错，以及基于 14 万+ 二元搭配（含子词回退）的 Viterbi 整句解码与动态调频。
+- **中文模式下英文混输与补全**（兼容全拼与五种双拼，可在偏好设置中开关）：无需切换输入模式，直接识别首字母大写、驼峰与全大写输入（如 `Book`、`iPhone`、`macOS`、`GitHub`、`API`，以及 `Bzhan` → `B站`、`UPzhu` → `UP主`、`Upan` → `U盘` 等中英混合词）和常见小写英文单词（如 `book`、`hello`、`python`、`docker`），支持 `Space` / `Enter` 上屏，并在高亮英文候选时自动展示中文释义与音标。
+- **模糊音与自定义映射**（兼容全拼与双拼）：
+  - 内置 31 项规则与方言预设：涵盖声母（`z/c/s ↔ zh/ch/sh`、`l ↔ n`、`f ↔ h`、`r ↔ l`、`r ↔ y`、`g ↔ k`、`b ↔ p`、`d ↔ t`、尖团音 `j/q/x ↔ z/c/s`）、韵母（`an/en/in/ian/uan ↔ ang/eng/ing/iang/uang`、`eng ↔ ong`、`un ↔ ong`、`in ↔ en`、`uo ↔ o`、`ai ↔ ei`、`ao ↔ ou`、`iong ↔ un`）及方言音节（`wang ↔ huang`、`fei ↔ hui`、`fu ↔ hu`、`fen ↔ hun`、`fa ↔ hua`、`feng ↔ hong`），提供南方、西南、粤闽等快捷预设。
+  - 自定义映射管理：支持在偏好设置中手动添加、编辑、启停和删除声母、韵母或整音节规则，可分别指定双向（`↔`）或单向（`→`，如仅 `z → zh`、`fong → feng`），并支持纯文本或 Rime `derive` 规则批量导入。
 - **`u` 笔画与拆字输入**：输入 `u` 开头进入笔画/拆字模式，支持五笔画（`h` 横、`s` 竖、`p` 撇、`n`/`d` 捺点、`z` 折，如 `uhspn` → `木`）及部件拆字（如 `uhuohuohuo` → `焱`、`uriyue` → `明`），候选旁自动标注带声调拼音；双拼模式下使用 `uu` 或 `u'` 触发。
 - **Emoji 输入**：中英文模式下输入对应词或拼音自动联想常用 Emoji（如 `kaixin` → `😄`、`kafei` → `☕`、`emoji` / `biaoqing` 浏览常用表情）；英文模式下亦支持 `:fire`、`:smile` 等冒号关键词检索。
 - **多语言日期与时间快捷输入**：支持简中、繁中、英语、日语、韩语、法语、德语、西班牙语、俄语的本地化日期、时间、日期时间、星期与时间戳快捷上屏，并会自动附带当前学习目标语言的对应格式：
@@ -99,9 +105,9 @@ sudo rm -rf "/Library/Input Methods/Keyling.app"
 | 时间戳 / ISO | `sjc` / `shijianchuo` | `timestamp` / `isodate` / `:iso` | `1797827265`、`2026-12-21T12:27:45+08:00` |
 | 其他常见语言 | `rqja` / `sjde` / `rqsjfr` / `xqko` 等（后缀支持 `tw`/`en`/`ja`/`ko`/`fr`/`de`/`es`/`ru`） | 原生词：`hiduke`/`jikan`（日）、`naljja`/`sigan`（韩）、`datum`/`uhrzeit`（德）、`fecha`/`hora`（西）、`aujourdhui`/`heure`（法）、`segodnya`/`vremya`（俄）；或冒号命令 `:date-ja`、`:time de`、`:datetime-fr` | `令和8年12月21日`、`2026년 12월 21일`、`21.12.2026, 12:27 Uhr`、`21 décembre 2026`、`21 de diciembre de 2026`、`21 декабря 2026 г.` |
 
-- **剪贴板历史（类 Windows `Win+V`）**：按 `Ctrl+Shift+V`（可自定义）或通过顶部输入法菜单在光标附近呼出悬浮剪贴板面板，支持文本与截图记录、自动去重、固定置顶（`P`）、单项删除（`⌫`）、清空未固定项、`↑/↓` + `Enter` 或数字键 `1-9` / 鼠标单击直接粘贴，并自动跳过密码管理器的敏感剪贴板内容（`ConcealedType` / `TransientType`）。
+- **剪贴板历史（类 Windows `Win+V`，全输入法通用）**：后台随登录自动常驻，在系统自带 `ABC` 等任意输入法下均可按全局快捷键 `Ctrl+Shift+V`（可自定义）或通过顶部输入法菜单在光标附近呼出悬浮剪贴板面板；支持文本与截图记录、自动去重、固定置顶（`P`）、单项删除（`⌫`）、清空未固定项，通过 `↑/↓` + `Enter`、数字键 `1-9` 或鼠标单击选择条目后，在 Keyling 激活或已授权「辅助功能」时直接自动粘贴（其他输入法未授权时自动复制到剪贴板供 `⌘V` 粘贴），并自动跳过密码管理器的敏感剪贴板内容（`ConcealedType` / `TransientType`）。
 - **标点与自动补全**：中文模式下自动映射全角标点（保留数字上下文中的小数点如 `3.14`）；所有语言默认开启括号/引号自动补全，删除空括号对时会成对删除。
-- **官方词库与个人词典**：后台自动加载并按周期同步 Google AOSP Pinyin 65k 词库与 CC-CEDICT 双语词典；支持导入和导出 Google Gboard 个人词典 TSV，以及自造词持久化。
+- **多源现代词库与定时增量同步**：内置 43 万+ 现代汉语拼音词条、14 万+ 二元词组搭配与 10 万+ 双语释义；后台支持按 12 小时 / 24 小时 / 7 天 / 30 天周期通过 HTTP `ETag` / `Last-Modified` 增量同步多个持续维护的开源词库源（万象拼音每日词库、中文维基/网络流行语词库、`mozillazg/phrase-pinyin-data`、Google AOSP Pinyin 65k 与 CC-CEDICT），并支持订阅自定义 Rime `.dict.yaml` / `.tsv` / `.zip` 词库链接、导入导出 Google Gboard 个人词典 TSV 及自造词持久化。
 
 ### 翻译与学习
 
@@ -122,7 +128,7 @@ sudo rm -rf "/Library/Input Methods/Keyling.app"
 ├── config.json           # 主配置
 ├── plugin_settings.json  # 插件开关与密钥（权限 0600）
 ├── keyling_user.db       # SQLite (WAL) 用户词频、自造词、二元词组、生词本
-├── dicts/                # 定时同步的 Google 65k / CC-CEDICT 词库
+├── dicts/                # 定时增量同步的多源词库与 ETag 缓存（万象每日词库 / 维基热词 / Google 65k / CC-CEDICT）
 ├── bergamot/             # 可选下载的 Mozilla Bergamot 本地离线神经翻译模型
 ├── themes/               # 用户导入或新建的主题目录
 └── plugins/              # 用户自定义翻译插件（.json / .js）
@@ -248,7 +254,7 @@ Keyling.app (LSBackgroundOnly IMK Daemon)      KeylingPreferences.app (独立前
 | 路径 | 职责 |
 | --- | --- |
 | `crates/llime-engine` | 词库加载、Double-Array Trie、拼音切分、双拼映射、模糊音、纠错、Viterbi 解码、英文补全 |
-| `crates/llime-storage` | 独立后台线程 SQLite (WAL) 持久化、官方词库拉取与 Gzip 原子写入 |
+| `crates/llime-storage` | 独立后台线程 SQLite (WAL) 持久化、多源词库 ETag 增量同步与 Gzip 原子写入 |
 | `crates/llime-theme` | 主题 JSON/YAML 解析、导入前严格校验、`.lltheme` 压缩包导入导出 |
 | `crates/llime-plugin` | HTTP 模板渲染与 JSON Path 提取、`boa_engine` JS 沙盒、插件配置持久化 |
 | `crates/llime-translate` | 同步本地查词 + Tokio 异步翻译协调 + 离线隐私门控 |
@@ -324,4 +330,10 @@ Rust workspace 完全独立于 macOS 代码，在任意平台直接运行 `cargo
 
 ## License
 
-MIT
+代码以 **MIT** 协议开源。内置及运行时可选同步的开源词库遵循各自上游许可协议：
+
+- [amzxyz/rime_wanxiang](https://github.com/amzxyz/rime_wanxiang) & [amzxyz/RIME-LMDG](https://github.com/amzxyz/RIME-LMDG) — `CC-BY-4.0`
+- [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) & [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) — `MIT`
+- [thunlp/THUOCL](https://github.com/thunlp/THUOCL) & [fxsjy/jieba](https://github.com/fxsjy/jieba) — `MIT`
+- Google AOSP `PinyinIME` — `Apache-2.0`
+- MDBG `CC-CEDICT` & [felixonmars/fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki)（双语词典与运行时可选同步词源）— `CC-BY-SA-4.0`

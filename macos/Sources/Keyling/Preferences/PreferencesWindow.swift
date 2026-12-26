@@ -90,11 +90,16 @@ final class PreferencesStore: ObservableObject {
     @Published var updateStatusText: String = ""
     @Published var updateStatusIsError: Bool = false
     @Published var apiKeyDrafts: [String: String] = [:]
+    @Published var customDictUrlDraft: String = ""
+    @Published var isSyncingDicts: Bool = false
+    @Published var isDaemonAxTrusted: Bool = AccessibilityPasteHelper.isDaemonTrustedForUI()
     @Published var statusMessage: String = ""
     @Published var statusIsError: Bool = false
 
     private let bridge = LlimeBridge.shared
     private var externalChangeObserver: NSObjectProtocol?
+    private var axStatusObserver: NSObjectProtocol?
+    private var appDidBecomeActiveObserver: NSObjectProtocol?
     private var lastSyncedConfigData: Data?
     private let configEncoder = JSONEncoder()
 
@@ -152,11 +157,32 @@ final class PreferencesStore: ObservableObject {
         ) { [weak self] _ in
             self?.reloadAll()
         }
+        axStatusObserver = DistributedNotificationCenter.default().addObserver(
+            forName: LlimeIPC.axStatusDidUpdateName,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.isDaemonAxTrusted = AccessibilityPasteHelper.isDaemonTrustedForUI()
+        }
+        appDidBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.isDaemonAxTrusted = AccessibilityPasteHelper.isDaemonTrustedForUI()
+            AccessibilityPasteHelper.requestRefreshFromPreferences()
+        }
     }
 
     deinit {
         if let obs = externalChangeObserver {
             NotificationCenter.default.removeObserver(obs)
+        }
+        if let axObs = axStatusObserver {
+            DistributedNotificationCenter.default().removeObserver(axObs)
+        }
+        if let activeObs = appDidBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(activeObs)
         }
     }
 
@@ -166,6 +192,8 @@ final class PreferencesStore: ObservableObject {
             config = latest
             L10n.shared.apply(setting: latest.ui_language)
         }
+        isDaemonAxTrusted = AccessibilityPasteHelper.isDaemonTrustedForUI()
+        AccessibilityPasteHelper.requestRefreshFromPreferences()
         themes = bridge.listThemesFull()
         themesDir = bridge.getThemesDir()
         plugins = bridge.listPlugins()
@@ -389,15 +417,56 @@ final class PreferencesStore: ObservableObject {
 
     func triggerDictSync() {
         let l10n = L10n.shared
+        let prevSyncSecs = dictStats?.last_sync_secs ?? 0
         if bridge.triggerDictSync() {
+            isSyncingDicts = true
             setStatus(l10n.t(.statusSyncStarted))
+            pollDictSyncProgress(remainingTicks: 30, baselineSyncSecs: prevSyncSecs)
         } else {
             setStatus(l10n.t(.statusOfflineCannotSync), isError: true)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.dictStats = self?.bridge.getDictStats()
-            LlimeIPC.notifyExternalStateDidChange()
+    }
+
+    private func pollDictSyncProgress(remainingTicks: Int, baselineSyncSecs: UInt64) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self = self else { return }
+            let st = self.bridge.getDictStats()
+            self.dictStats = st
+            let msg = st?.sync_status_message ?? ""
+            let finishedOk = (st?.last_sync_secs ?? 0) > baselineSyncSecs || msg.contains("同步完成")
+            let finishedErr = msg.contains("拉取失败") || msg.contains("暂缓")
+            if finishedOk || finishedErr || remainingTicks <= 1 {
+                self.isSyncingDicts = false
+                if !msg.isEmpty {
+                    self.setStatus(msg, isError: finishedErr)
+                }
+                if let latestCfg = self.bridge.getConfig() {
+                    self.lastSyncedConfigData = try? self.configEncoder.encode(latestCfg)
+                    self.config = latestCfg
+                }
+                LlimeIPC.notifyExternalStateDidChange()
+            } else {
+                self.pollDictSyncProgress(remainingTicks: remainingTicks - 1, baselineSyncSecs: baselineSyncSecs)
+            }
         }
+    }
+
+    func addCustomDictUrl() {
+        let trimmed = customDictUrlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") else {
+            return
+        }
+        if !config.dict_custom_source_urls.contains(trimmed) {
+            config.dict_custom_source_urls.append(trimmed)
+            saveConfig()
+        }
+        customDictUrlDraft = ""
+    }
+
+    func removeCustomDictUrl(_ url: String) {
+        config.dict_custom_source_urls.removeAll { $0 == url }
+        saveConfig()
     }
 
     func saveConfig() {
@@ -672,6 +741,13 @@ struct PreferencesRootView: View {
 
                 Toggle(l10n.t(.toggleJianpin), isOn: $store.config.jianpin_enabled)
                     .onChange(of: store.config.jianpin_enabled) { _ in store.saveConfig() }
+
+                Toggle(l10n.t(.toggleChineseMixedEnglish), isOn: $store.config.enable_chinese_mixed_english)
+                    .onChange(of: store.config.enable_chinese_mixed_english) { _ in store.saveConfig() }
+
+                Text(l10n.t(.hintChineseMixedEnglish))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section(l10n.t(.secAppearance)) {
@@ -713,6 +789,28 @@ struct PreferencesRootView: View {
                 Toggle(l10n.t(.toggleClipboardHistory), isOn: $store.config.clipboard_history_enabled)
                     .onChange(of: store.config.clipboard_history_enabled) { _ in store.saveConfig() }
 
+                if store.config.clipboard_history_enabled {
+                    HStack(alignment: .center, spacing: 10) {
+                        Label(
+                            l10n.t(store.isDaemonAxTrusted ? .prefsClipboardGlobalReady : .prefsClipboardGlobalNeedsAx),
+                            systemImage: store.isDaemonAxTrusted ? "checkmark.seal.fill" : "info.circle"
+                        )
+                        .font(.caption)
+                        .foregroundColor(store.isDaemonAxTrusted ? .green : .orange)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                        Spacer(minLength: 4)
+
+                        if !store.isDaemonAxTrusted {
+                            Button(l10n.t(.btnGrantAccessibility)) {
+                                AccessibilityPasteHelper.requestPromptFromAnyProcess()
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                        }
+                    }
+                }
+
                 Picker(l10n.t(.labelClipboardMaxItems), selection: $store.config.clipboard_max_items) {
                     Text("25").tag(25)
                     Text("50").tag(50)
@@ -728,25 +826,7 @@ struct PreferencesRootView: View {
                 }
             }
 
-            Section(l10n.t(.secFuzzyPinyin)) {
-                Toggle(l10n.t(.toggleFuzzyPinyin), isOn: $store.config.fuzzy_pinyin.enabled)
-                    .onChange(of: store.config.fuzzy_pinyin.enabled) { _ in store.saveConfig() }
-                if store.config.fuzzy_pinyin.enabled {
-                    HStack(spacing: 16) {
-                        Toggle("z ↔ zh", isOn: $store.config.fuzzy_pinyin.z_zh)
-                        Toggle("c ↔ ch", isOn: $store.config.fuzzy_pinyin.c_ch)
-                        Toggle("s ↔ sh", isOn: $store.config.fuzzy_pinyin.s_sh)
-                        Toggle("l ↔ n", isOn: $store.config.fuzzy_pinyin.l_n)
-                    }
-                    HStack(spacing: 16) {
-                        Toggle("an ↔ ang", isOn: $store.config.fuzzy_pinyin.an_ang)
-                        Toggle("en ↔ eng", isOn: $store.config.fuzzy_pinyin.en_eng)
-                        Toggle("in ↔ ing", isOn: $store.config.fuzzy_pinyin.in_ing)
-                        Toggle("f ↔ h", isOn: $store.config.fuzzy_pinyin.f_h)
-                    }
-                    Button(l10n.t(.btnSaveFuzzy)) { store.saveConfig() }
-                }
-            }
+            FuzzyPinyinPreferencesSection(store: store)
 
             Section(l10n.t(.secUpdates)) {
                 HStack {
@@ -1233,28 +1313,103 @@ struct PreferencesRootView: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
                     Text(l10n.t(.secDictSync))
                         .font(.subheadline.bold())
+                    if store.isSyncingDicts {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
                     Spacer()
                     Button(l10n.t(.btnSyncNow)) { store.triggerDictSync() }
+                        .disabled(store.isSyncingDicts)
                 }
                 if let stats = store.dictStats {
-                    Text(l10n.dictStatsLine(lexicon: stats.lexicon_entries, bilingual: stats.bilingual_entries))
+                    HStack(spacing: 8) {
+                        Text(
+                            l10n.dictStatsLine(
+                                lexicon: stats.lexicon_entries,
+                                bilingual: stats.bilingual_entries,
+                                bigrams: stats.bigram_entries
+                            )
+                        )
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        if !stats.sync_status_message.isEmpty {
+                            Text("· \(stats.sync_status_message)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
                 }
                 HStack(spacing: 16) {
                     Toggle(l10n.t(.toggleAutoSync), isOn: $store.config.dict_auto_sync_enabled)
                         .onChange(of: store.config.dict_auto_sync_enabled) { _ in store.saveConfig() }
                     Picker(l10n.t(.labelSyncInterval), selection: $store.config.dict_sync_interval_hours) {
+                        Text(l10n.t(.interval12h)).tag(UInt64(12))
                         Text(l10n.t(.interval24h)).tag(UInt64(24))
                         Text(l10n.t(.interval7d)).tag(UInt64(168))
                         Text(l10n.t(.interval30d)).tag(UInt64(720))
                     }
                     .frame(width: 200)
                     .onChange(of: store.config.dict_sync_interval_hours) { _ in store.saveConfig() }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(l10n.t(.toggleSourceWanxiang), isOn: $store.config.dict_sync_wanxiang_enabled)
+                        .font(.caption)
+                        .onChange(of: store.config.dict_sync_wanxiang_enabled) { _ in store.saveConfig() }
+                    Toggle(l10n.t(.toggleSourceZhwiki), isOn: $store.config.dict_sync_zhwiki_enabled)
+                        .font(.caption)
+                        .onChange(of: store.config.dict_sync_zhwiki_enabled) { _ in store.saveConfig() }
+                    Toggle(l10n.t(.toggleSourcePhrasePinyin), isOn: $store.config.dict_sync_phrase_pinyin_enabled)
+                        .font(.caption)
+                        .onChange(of: store.config.dict_sync_phrase_pinyin_enabled) { _ in store.saveConfig() }
+                }
+
+                HStack(spacing: 6) {
+                    TextField(l10n.t(.placeholderCustomDictUrl), text: $store.customDictUrlDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .onSubmit { store.addCustomDictUrl() }
+                    Button(l10n.t(.btnAddCustomDictUrl)) {
+                        store.addCustomDictUrl()
+                    }
+                    .controlSize(.small)
+                    .disabled(store.customDictUrlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if !store.config.dict_custom_source_urls.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(store.config.dict_custom_source_urls, id: \.self) { customUrl in
+                                HStack(spacing: 4) {
+                                    Text(customUrl)
+                                        .font(.caption2)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: 220)
+                                    Button {
+                                        store.removeCustomDictUrl(customUrl)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(Color(NSColor.controlBackgroundColor))
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1791,5 +1946,850 @@ private struct ThemeEditorSheet: View {
                 draft.decorations.append(dec)
             }
         }
+    }
+}
+
+// MARK: - Fuzzy Pinyin Rule Normalization, Auto-Scope Resolution & Batch Parser
+
+enum FuzzyPinyinRuleHelper {
+    private static let validInitials: Set<String> = [
+        "b", "p", "m", "f", "d", "t", "n", "l",
+        "g", "k", "h", "j", "q", "x",
+        "zh", "ch", "sh", "r", "z", "c", "s",
+        "y", "w"
+    ]
+
+    private static let validFinals: Set<String> = [
+        "a", "o", "e", "i", "u", "v",
+        "ai", "ei", "ui", "ao", "ou", "iu", "ie", "ve", "ue", "er",
+        "an", "en", "in", "un", "vn",
+        "ang", "eng", "ing", "ong",
+        "ia", "iao", "ian", "iang", "iong", "io",
+        "ua", "uo", "uai", "uan", "uang", "ueng",
+        "van"
+    ]
+
+    private static let validSyllables: Set<String> = Set(
+        """
+        a ai an ang ao \
+        ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu \
+        ca cai can cang cao ce cen ceng cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo ci cong cou cu cuan cui cun cuo \
+        da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du duan dui dun duo \
+        e ei en eng er \
+        fa fan fang fei fen feng fo fou fu \
+        ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan guang gui gun guo \
+        ha hai han hang hao he hei hen heng hong hou hu hua huai huan huang hui hun huo \
+        ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun \
+        ka kai kan kang kao ke kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo \
+        la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu lo long lou lu luan lue lun luo lv lve \
+        ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu \
+        na nai nan nang nao ne nei nen neng ni nian niang niao nie nin ning niu nong nou nu nuan nue nun nuo nv nve \
+        o ou \
+        pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu \
+        qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun \
+        ran rang rao re ren reng ri rong rou ru rua ruan rui run ruo \
+        sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou shu shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo \
+        ta tai tan tang tao te tei teng ti tian tiao tie ting tong tou tu tuan tui tun tuo \
+        wa wai wan wang wei wen weng wo wu \
+        xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun \
+        ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun \
+        za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo
+        """.split(separator: " ").map(String.init)
+    )
+
+    static func normalizeToken(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "ü", with: "v")
+            .replacingOccurrences(of: "u:", with: "v")
+    }
+
+    static func isValidToken(_ token: String) -> Bool {
+        guard (1...6).contains(token.count) else { return false }
+        return token.utf8.allSatisfy { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }
+    }
+
+    /// Resolves `"auto"` into `"initial"`, `"final"`, or `"syllable"` matching `llime-engine`'s phonology rules.
+    static func resolveScope(from rawFrom: String, to rawTo: String, explicitScope: String) -> String {
+        switch explicitScope {
+        case "initial", "final", "syllable":
+            return explicitScope
+        default:
+            break
+        }
+        let a = normalizeToken(rawFrom)
+        let b = normalizeToken(rawTo)
+        if validInitials.contains(a) && validInitials.contains(b) {
+            return "initial"
+        }
+        if validFinals.contains(a) && validFinals.contains(b) {
+            return "final"
+        }
+        if validSyllables.contains(a) || validSyllables.contains(b) {
+            return "syllable"
+        }
+        let startsWithVowelLike: (String) -> Bool = { s in
+            guard let first = s.first else { return false }
+            return "aeiouv".contains(first)
+        }
+        if (validInitials.contains(a) || validInitials.contains(b))
+            && !startsWithVowelLike(a) && !startsWithVowelLike(b)
+            && a.count <= 2 && b.count <= 2 {
+            return "initial"
+        }
+        if (validFinals.contains(a) || validFinals.contains(b))
+            && startsWithVowelLike(a) && startsWithVowelLike(b) {
+            return "final"
+        }
+        return "syllable"
+    }
+
+    static func isSameRuleKey(
+        _ existing: FuzzyCustomRuleDTO,
+        from: String,
+        to: String,
+        bidirectional: Bool,
+        scope: String
+    ) -> Bool {
+        guard existing.scope == scope else { return false }
+        if existing.from == from && existing.to == to {
+            return true
+        }
+        if existing.bidirectional && bidirectional && existing.from == to && existing.to == from {
+            return true
+        }
+        return false
+    }
+
+    /// Parses multi-line / comma-separated custom fuzzy rules:
+    /// `a=b`, `a<->b`, `a<=>b`, `a↔b`, `a>b`, `a->b`, `a=>b`, `a→b`, `^initial`, `final$`, `- derive/^a/b/`, `# note`.
+    static func parseBatchRules(_ text: String) -> (rules: [FuzzyCustomRuleDTO], skipped: Int) {
+        var parsed: [FuzzyCustomRuleDTO] = []
+        var skipped = 0
+
+        let lines = text.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let trimmedLine = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedLine.isEmpty || trimmedLine.hasPrefix("#") || trimmedLine.hasPrefix("//") {
+                continue
+            }
+
+            var rulePortion = trimmedLine
+            var lineNote = ""
+            if let hashIdx = trimmedLine.firstIndex(of: "#") {
+                rulePortion = String(trimmedLine[..<hashIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                lineNote = String(trimmedLine[trimmedLine.index(after: hashIdx)...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if rulePortion.isEmpty {
+                continue
+            }
+
+            let segments = rulePortion.components(separatedBy: CharacterSet(charactersIn: ",，;；"))
+            for rawSeg in segments {
+                let seg = rawSeg.trimmingCharacters(in: .whitespacesAndNewlines)
+                if seg.isEmpty { continue }
+
+                if let rule = parseSingleRuleSegment(seg, note: lineNote) {
+                    _ = mergeRules(into: &parsed, incoming: [rule])
+                } else {
+                    skipped += 1
+                }
+            }
+        }
+
+        return (parsed, skipped)
+    }
+
+    private static func parseSingleRuleSegment(_ raw: String, note: String) -> FuzzyCustomRuleDTO? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("-") || cleaned.hasPrefix("*") {
+            cleaned.removeFirst()
+            cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if (cleaned.hasPrefix("\"") && cleaned.hasSuffix("\""))
+            || (cleaned.hasPrefix("'") && cleaned.hasSuffix("'")) {
+            if cleaned.count >= 2 {
+                cleaned.removeFirst()
+                cleaned.removeLast()
+                cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // 1. Rime algebra syntax: `derive/^a/b/` or `xform/^a/b/`
+        let lowerCleaned = cleaned.lowercased()
+        if lowerCleaned.hasPrefix("derive/") || lowerCleaned.hasPrefix("xform/") {
+            let parts = cleaned.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count >= 3 else { return nil }
+            // In Rime `derive/^source/typed/`: typing `typed` matches `source` -> unidirectional `typed -> source`
+            // Wait: check if user wrote `derive/^g/k/`: both `g->k` or `k->g`? Look at standard Rime vs direct order:
+            // In prompt: "使用 > 或 -> 表示单向（如 fong->feng、z>zh），也支持 ^声母、韵母$ 或 Rime derive/^g/k/ 语法"
+            // Prompt explicitly treats `- derive/^a/b/` as `from = a, to = b, bidirectional = false`!
+            return buildValidatedRule(
+                rawFrom: parts[1],
+                rawTo: parts[2],
+                bidirectional: false,
+                note: note
+            )
+        }
+
+        // 2. Standard operator syntax (check longer operators first!)
+        let operators: [(op: String, bidirectional: Bool)] = [
+            ("<->", true),
+            ("<=>", true),
+            ("↔", true),
+            ("->", false),
+            ("=>", false),
+            ("→", false),
+            ("=", true),
+            (">", false)
+        ]
+
+        for (op, isBi) in operators {
+            if let range = cleaned.range(of: op) {
+                let lhs = String(cleaned[..<range.lowerBound])
+                let rhs = String(cleaned[range.upperBound...])
+                // Ensure no stray second operator in rhs
+                return buildValidatedRule(
+                    rawFrom: lhs,
+                    rawTo: rhs,
+                    bidirectional: isBi,
+                    note: note
+                )
+            }
+        }
+
+        return nil
+    }
+
+    private static func buildValidatedRule(
+        rawFrom: String,
+        rawTo: String,
+        bidirectional: Bool,
+        note: String
+    ) -> FuzzyCustomRuleDTO? {
+        var f = rawFrom.trimmingCharacters(in: .whitespacesAndNewlines)
+        var t = rawTo.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let hasCaret = f.hasPrefix("^") || t.hasPrefix("^")
+        let hasDollar = f.hasSuffix("$") || t.hasSuffix("$")
+
+        if f.hasPrefix("^") { f.removeFirst() }
+        if t.hasPrefix("^") { t.removeFirst() }
+        if f.hasSuffix("$") { f.removeLast() }
+        if t.hasSuffix("$") { t.removeLast() }
+
+        let scope: String
+        if hasCaret && hasDollar {
+            scope = "syllable"
+        } else if hasCaret {
+            scope = "initial"
+        } else if hasDollar {
+            scope = "final"
+        } else {
+            scope = "auto"
+        }
+
+        let normFrom = normalizeToken(f)
+        let normTo = normalizeToken(t)
+        guard isValidToken(normFrom), isValidToken(normTo), normFrom != normTo else {
+            return nil
+        }
+
+        return FuzzyCustomRuleDTO(
+            from: normFrom,
+            to: normTo,
+            bidirectional: bidirectional,
+            scope: scope,
+            enabled: true,
+            note: note
+        )
+    }
+
+    /// Merges `incoming` rules into `target`, deduplicating by `(from, to, scope)`
+    /// and updating/enabling existing rules in place. Returns the number of added/updated rules.
+    @discardableResult
+    static func mergeRules(
+        into target: inout [FuzzyCustomRuleDTO],
+        incoming: [FuzzyCustomRuleDTO]
+    ) -> Int {
+        var affected = 0
+        for rule in incoming {
+            if let idx = target.firstIndex(where: {
+                ($0.from == rule.from && $0.to == rule.to && $0.scope == rule.scope)
+                    || ($0.bidirectional && rule.bidirectional && $0.from == rule.to && $0.to == rule.from && $0.scope == rule.scope)
+            }) {
+                target[idx].enabled = true
+                target[idx].bidirectional = rule.bidirectional
+                if !rule.note.isEmpty {
+                    target[idx].note = rule.note
+                }
+                affected += 1
+            } else {
+                target.append(rule)
+                affected += 1
+            }
+        }
+        return affected
+    }
+}
+
+// MARK: - Fuzzy Pinyin Preferences UI Section
+
+private struct FuzzyPinyinPreferencesSection: View {
+    @ObservedObject var store: PreferencesStore
+    @ObservedObject private var l10n = L10n.shared
+
+    @State private var draftFrom: String = ""
+    @State private var draftTo: String = ""
+    @State private var draftBidirectional: Bool = true
+    @State private var draftScope: String = "auto"
+    @State private var draftNote: String = ""
+    @State private var editingRuleId: String? = nil
+    @State private var showBatchImportSheet: Bool = false
+
+    private let fourColumns: [GridItem] = Array(
+        repeating: GridItem(.flexible(), spacing: 10, alignment: .leading),
+        count: 4
+    )
+    private let threeColumns: [GridItem] = Array(
+        repeating: GridItem(.flexible(), spacing: 10, alignment: .leading),
+        count: 3
+    )
+
+    var body: some View {
+        Section(l10n.t(.secFuzzyPinyin)) {
+            Toggle(l10n.t(.toggleFuzzyPinyin), isOn: $store.config.fuzzy_pinyin.enabled)
+
+            if store.config.fuzzy_pinyin.enabled {
+                presetsView
+                initialsGridView
+                finalsGridView
+                dialectSyllablesGridView
+                customMappingsView
+            }
+        }
+        .onChange(of: store.config.fuzzy_pinyin) { _ in
+            store.saveConfig()
+        }
+        .sheet(isPresented: $showBatchImportSheet) {
+            FuzzyBatchImportSheet { importedRules, skippedCount in
+                let count = FuzzyPinyinRuleHelper.mergeRules(
+                    into: &store.config.fuzzy_pinyin.custom_rules,
+                    incoming: importedRules
+                )
+                store.saveConfig()
+                store.setStatus(l10n.statusFuzzyBatchImported(count: count, skipped: skippedCount))
+                showBatchImportSheet = false
+            } onCancel: {
+                showBatchImportSheet = false
+            }
+        }
+    }
+
+    private var presetsView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(l10n.t(.fuzzyPresetsLabel))
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            HStack(spacing: 6) {
+                Button(l10n.t(.fuzzyPresetDefault)) {
+                    store.config.fuzzy_pinyin.applyDefaultPreset()
+                    store.saveConfig()
+                }
+                Button(l10n.t(.fuzzyPresetSouthern)) {
+                    store.config.fuzzy_pinyin.applySouthernPreset()
+                    store.saveConfig()
+                }
+                Button(l10n.t(.fuzzyPresetSouthwest)) {
+                    store.config.fuzzy_pinyin.applySouthwestPreset()
+                    store.saveConfig()
+                }
+                Button(l10n.t(.fuzzyPresetCantoneseMin)) {
+                    store.config.fuzzy_pinyin.applyCantoneseMinPreset()
+                    store.saveConfig()
+                }
+                Button(l10n.t(.fuzzyPresetClearAll)) {
+                    store.config.fuzzy_pinyin.clearAllBuiltinRules()
+                    store.saveConfig()
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var initialsGridView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(l10n.t(.fuzzyCatInitials))
+                .font(.subheadline.weight(.semibold))
+
+            LazyVGrid(columns: fourColumns, alignment: .leading, spacing: 8) {
+                gridCheckbox("z ↔ zh", isOn: $store.config.fuzzy_pinyin.z_zh)
+                gridCheckbox("c ↔ ch", isOn: $store.config.fuzzy_pinyin.c_ch)
+                gridCheckbox("s ↔ sh", isOn: $store.config.fuzzy_pinyin.s_sh)
+                gridCheckbox("l ↔ n", isOn: $store.config.fuzzy_pinyin.l_n)
+                gridCheckbox("f ↔ h", isOn: $store.config.fuzzy_pinyin.f_h)
+                gridCheckbox("r ↔ l", isOn: $store.config.fuzzy_pinyin.r_l)
+                gridCheckbox("r ↔ y", isOn: $store.config.fuzzy_pinyin.r_y)
+                gridCheckbox("g ↔ k", isOn: $store.config.fuzzy_pinyin.g_k)
+                gridCheckbox("b ↔ p", isOn: $store.config.fuzzy_pinyin.b_p)
+                gridCheckbox("d ↔ t", isOn: $store.config.fuzzy_pinyin.d_t)
+                gridCheckbox("j ↔ z", isOn: $store.config.fuzzy_pinyin.j_z)
+                gridCheckbox("q ↔ c", isOn: $store.config.fuzzy_pinyin.q_c)
+                gridCheckbox("x ↔ s", isOn: $store.config.fuzzy_pinyin.x_s)
+            }
+            .toggleStyle(.checkbox)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var finalsGridView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(l10n.t(.fuzzyCatFinals))
+                .font(.subheadline.weight(.semibold))
+
+            LazyVGrid(columns: fourColumns, alignment: .leading, spacing: 8) {
+                gridCheckbox("an ↔ ang", isOn: $store.config.fuzzy_pinyin.an_ang)
+                gridCheckbox("en ↔ eng", isOn: $store.config.fuzzy_pinyin.en_eng)
+                gridCheckbox("in ↔ ing", isOn: $store.config.fuzzy_pinyin.in_ing)
+                gridCheckbox("ian ↔ iang", isOn: $store.config.fuzzy_pinyin.ian_iang)
+                gridCheckbox("uan ↔ uang", isOn: $store.config.fuzzy_pinyin.uan_uang)
+                gridCheckbox("eng ↔ ong", isOn: $store.config.fuzzy_pinyin.eng_ong)
+                gridCheckbox("un ↔ ong", isOn: $store.config.fuzzy_pinyin.un_ong)
+                gridCheckbox("in ↔ en", isOn: $store.config.fuzzy_pinyin.in_en)
+                gridCheckbox("uo ↔ o", isOn: $store.config.fuzzy_pinyin.uo_o)
+                gridCheckbox("ai ↔ ei", isOn: $store.config.fuzzy_pinyin.ai_ei)
+                gridCheckbox("ao ↔ ou", isOn: $store.config.fuzzy_pinyin.ao_ou)
+                gridCheckbox("iong ↔ un", isOn: $store.config.fuzzy_pinyin.iong_un)
+            }
+            .toggleStyle(.checkbox)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var dialectSyllablesGridView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(l10n.t(.fuzzyCatSyllables))
+                .font(.subheadline.weight(.semibold))
+
+            LazyVGrid(columns: threeColumns, alignment: .leading, spacing: 8) {
+                gridCheckbox("wang ↔ huang (王/黄)", isOn: $store.config.fuzzy_pinyin.wang_huang)
+                gridCheckbox("fei ↔ hui (飞/灰)", isOn: $store.config.fuzzy_pinyin.fei_hui)
+                gridCheckbox("fu ↔ hu (福/湖)", isOn: $store.config.fuzzy_pinyin.fu_hu)
+                gridCheckbox("fen ↔ hun (分/昏)", isOn: $store.config.fuzzy_pinyin.fen_hun)
+                gridCheckbox("fa ↔ hua (发/花)", isOn: $store.config.fuzzy_pinyin.fa_hua)
+                gridCheckbox("feng ↔ hong (风/红)", isOn: $store.config.fuzzy_pinyin.feng_hong)
+            }
+            .toggleStyle(.checkbox)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func gridCheckbox(_ label: String, isOn: Binding<Bool>) -> some View {
+        Toggle(label, isOn: isOn)
+            .font(.system(size: 12.5))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Custom Fuzzy Mappings Subsection
+
+    private enum DraftValidation {
+        case empty
+        case error(String)
+        case valid(from: String, to: String, resolvedScope: String)
+    }
+
+    private var draftValidation: DraftValidation {
+        let rawF = draftFrom.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawT = draftTo.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawF.isEmpty && rawT.isEmpty {
+            return .empty
+        }
+        let normF = FuzzyPinyinRuleHelper.normalizeToken(rawF)
+        let normT = FuzzyPinyinRuleHelper.normalizeToken(rawT)
+        if (!normF.isEmpty && !FuzzyPinyinRuleHelper.isValidToken(normF))
+            || (!normT.isEmpty && !FuzzyPinyinRuleHelper.isValidToken(normT)) {
+            return .error(l10n.t(.fuzzyErrInvalidChars))
+        }
+        if normF.isEmpty || normT.isEmpty {
+            return .empty
+        }
+        if normF == normT {
+            return .error(l10n.t(.fuzzyErrIdentical))
+        }
+        let isDup = store.config.fuzzy_pinyin.custom_rules.contains { existing in
+            if existing.id == editingRuleId { return false }
+            return FuzzyPinyinRuleHelper.isSameRuleKey(
+                existing,
+                from: normF,
+                to: normT,
+                bidirectional: draftBidirectional,
+                scope: draftScope
+            )
+        }
+        if isDup {
+            return .error(l10n.t(.fuzzyErrDuplicate))
+        }
+        let resolved = FuzzyPinyinRuleHelper.resolveScope(
+            from: normF,
+            to: normT,
+            explicitScope: draftScope
+        )
+        return .valid(from: normF, to: normT, resolvedScope: resolved)
+    }
+
+    private var canSubmitDraft: Bool {
+        if case .valid = draftValidation { return true }
+        return false
+    }
+
+    private func scopeDisplayName(_ scope: String) -> String {
+        switch scope {
+        case "initial": return l10n.t(.fuzzyScopeInitial)
+        case "final": return l10n.t(.fuzzyScopeFinal)
+        case "syllable": return l10n.t(.fuzzyScopeSyllable)
+        default: return l10n.t(.fuzzyScopeAuto)
+        }
+    }
+
+    private func resetDraft() {
+        draftFrom = ""
+        draftTo = ""
+        draftBidirectional = true
+        draftScope = "auto"
+        draftNote = ""
+        editingRuleId = nil
+    }
+
+    private func loadRuleIntoEditor(_ rule: FuzzyCustomRuleDTO) {
+        editingRuleId = rule.id
+        draftFrom = rule.from
+        draftTo = rule.to
+        draftBidirectional = rule.bidirectional
+        draftScope = rule.scope
+        draftNote = rule.note
+    }
+
+    private func submitDraft() {
+        guard case .valid(let normFrom, let normTo, _) = draftValidation else { return }
+        let trimmedNote = draftNote.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let editId = editingRuleId,
+           let idx = store.config.fuzzy_pinyin.custom_rules.firstIndex(where: { $0.id == editId }) {
+            store.config.fuzzy_pinyin.custom_rules[idx].from = normFrom
+            store.config.fuzzy_pinyin.custom_rules[idx].to = normTo
+            store.config.fuzzy_pinyin.custom_rules[idx].bidirectional = draftBidirectional
+            store.config.fuzzy_pinyin.custom_rules[idx].scope = draftScope
+            store.config.fuzzy_pinyin.custom_rules[idx].note = trimmedNote
+        } else {
+            let newRule = FuzzyCustomRuleDTO(
+                from: normFrom,
+                to: normTo,
+                bidirectional: draftBidirectional,
+                scope: draftScope,
+                enabled: true,
+                note: trimmedNote
+            )
+            store.config.fuzzy_pinyin.custom_rules.append(newRule)
+        }
+        store.saveConfig()
+        resetDraft()
+    }
+
+    private func deleteCustomRule(id: String) {
+        store.config.fuzzy_pinyin.custom_rules.removeAll { $0.id == id }
+        if editingRuleId == id {
+            resetDraft()
+        }
+        store.saveConfig()
+    }
+
+    private var customMappingsView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(l10n.t(.fuzzyCustomTitle))
+                    .font(.subheadline.weight(.semibold))
+
+                Text("\(store.config.fuzzy_pinyin.custom_rules.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                    .foregroundColor(.accentColor)
+
+                Spacer()
+
+                Button {
+                    showBatchImportSheet = true
+                } label: {
+                    Label(l10n.t(.fuzzyBtnBatchImport), systemImage: "text.badge.plus")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if !store.config.fuzzy_pinyin.custom_rules.isEmpty {
+                    Button(l10n.t(.fuzzyBtnClearCustom), role: .destructive) {
+                        store.config.fuzzy_pinyin.custom_rules.removeAll()
+                        resetDraft()
+                        store.saveConfig()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            Text(l10n.t(.fuzzyCustomSubtitle))
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            // Inline Add / Edit Editor Row
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    TextField(l10n.t(.fuzzyPlaceholderFrom), text: $draftFrom)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .frame(width: 72)
+                        .onSubmit { submitDraft() }
+
+                    Picker("", selection: $draftBidirectional) {
+                        Text(l10n.t(.fuzzyDirBidirectional)).tag(true)
+                        Text(l10n.t(.fuzzyDirUnidirectional)).tag(false)
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+
+                    TextField(l10n.t(.fuzzyPlaceholderTo), text: $draftTo)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .frame(width: 72)
+                        .onSubmit { submitDraft() }
+
+                    Picker("", selection: $draftScope) {
+                        Text(l10n.t(.fuzzyScopeAuto)).tag("auto")
+                        Text(l10n.t(.fuzzyScopeInitial)).tag("initial")
+                        Text(l10n.t(.fuzzyScopeFinal)).tag("final")
+                        Text(l10n.t(.fuzzyScopeSyllable)).tag("syllable")
+                    }
+                    .labelsHidden()
+                    .frame(width: 98)
+
+                    TextField(l10n.t(.fuzzyPlaceholderNote), text: $draftNote)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .frame(minWidth: 74, maxWidth: .infinity)
+                        .onSubmit { submitDraft() }
+
+                    Button(editingRuleId == nil ? l10n.t(.fuzzyBtnAddRule) : l10n.t(.fuzzyBtnUpdateRule)) {
+                        submitDraft()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!canSubmitDraft)
+
+                    if editingRuleId != nil {
+                        Button(l10n.t(.fuzzyBtnCancelEdit)) {
+                            resetDraft()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                switch draftValidation {
+                case .empty:
+                    EmptyView()
+                case .error(let errMsg):
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                        Text(errMsg)
+                            .font(.caption)
+                    }
+                    .foregroundColor(.orange)
+                case .valid(let normFrom, let normTo, let resolvedScope):
+                    let arrow = draftBidirectional ? "↔" : "→"
+                    let scopePill = l10n.fuzzyResolvedScopePill(
+                        resolvedLabel: scopeDisplayName(resolvedScope),
+                        isAuto: draftScope == "auto"
+                    )
+                    Text(l10n.fuzzyPreviewLine(ruleText: "\(normFrom) \(arrow) \(normTo)", scopeLabel: scopePill))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if store.config.fuzzy_pinyin.custom_rules.isEmpty {
+                Text(l10n.t(.fuzzyEmptyCustom))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.vertical, 2)
+            } else {
+                VStack(spacing: 5) {
+                    ForEach($store.config.fuzzy_pinyin.custom_rules) { $rule in
+                        let ruleSnapshot = rule
+                        let isEditingThis = (editingRuleId == ruleSnapshot.id)
+                        let resolved = FuzzyPinyinRuleHelper.resolveScope(
+                            from: ruleSnapshot.from,
+                            to: ruleSnapshot.to,
+                            explicitScope: ruleSnapshot.scope
+                        )
+                        let scopePill = l10n.fuzzyResolvedScopePill(
+                            resolvedLabel: scopeDisplayName(resolved),
+                            isAuto: ruleSnapshot.scope == "auto"
+                        )
+
+                        HStack(spacing: 8) {
+                            Toggle("", isOn: $rule.enabled)
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
+
+                            Text("\(ruleSnapshot.from) \(ruleSnapshot.bidirectional ? "↔" : "→") \(ruleSnapshot.to)")
+                                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(ruleSnapshot.enabled ? .primary : .secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(Color.accentColor.opacity(ruleSnapshot.enabled ? 0.12 : 0.05))
+                                )
+
+                            Text(scopePill)
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule()
+                                        .fill(Color.secondary.opacity(0.13))
+                                )
+
+                            if !ruleSnapshot.note.isEmpty {
+                                Text(ruleSnapshot.note)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                loadRuleIntoEditor(ruleSnapshot)
+                            } label: {
+                                Text(l10n.t(.edit))
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button {
+                                deleteCustomRule(id: ruleSnapshot.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(l10n.t(.delete))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(
+                                    isEditingThis
+                                        ? Color.accentColor.opacity(0.08)
+                                        : Color(NSColor.controlBackgroundColor).opacity(0.55)
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(isEditingThis ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct FuzzyBatchImportSheet: View {
+    @ObservedObject private var l10n = L10n.shared
+    @State private var rawText: String = ""
+
+    let onImport: ([FuzzyCustomRuleDTO], Int) -> Void
+    let onCancel: () -> Void
+
+    private static let placeholderExample = """
+    wang=huang # 王/黄
+    fong->feng
+    z>zh
+    ^g=^k, in$=ing$
+    - derive/^r/l/
+    """
+
+    var body: some View {
+        let parsed = FuzzyPinyinRuleHelper.parseBatchRules(rawText)
+        let hasNonEmptyInput = !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        VStack(alignment: .leading, spacing: 12) {
+            Text(l10n.t(.fuzzyBatchSheetTitle))
+                .font(.title3.bold())
+
+            Text(l10n.t(.fuzzyBatchSheetHint))
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $rawText)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if rawText.isEmpty {
+                    Text(Self.placeholderExample)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundColor(.secondary.opacity(0.55))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(4)
+            .background(Color(NSColor.textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
+            )
+
+            HStack {
+                if hasNonEmptyInput {
+                    if parsed.rules.isEmpty {
+                        Text(l10n.t(.fuzzyBatchNoValidRules))
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    } else {
+                        Text(l10n.fuzzyBatchDetectedCount(parsed.rules.count))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                Button(l10n.t(.cancel)) {
+                    onCancel()
+                }
+                Button(l10n.t(.fuzzyBtnImportConfirm)) {
+                    onImport(parsed.rules, parsed.skipped)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(parsed.rules.isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 500, height: 360)
     }
 }

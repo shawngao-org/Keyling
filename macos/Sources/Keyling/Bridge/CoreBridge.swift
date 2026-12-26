@@ -74,10 +74,22 @@ struct UiSnapshotDTO: Codable {
 struct DictStatsDTO: Codable {
     let lexicon_entries: Int
     let bilingual_entries: Int
+    let bigram_entries: Int
     let last_sync_secs: UInt64
     let auto_sync_enabled: Bool
     let sync_interval_hours: UInt64
     let sync_status_message: String
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lexicon_entries = try c.decode(Int.self, forKey: .lexicon_entries)
+        bilingual_entries = try c.decode(Int.self, forKey: .bilingual_entries)
+        bigram_entries = try c.decodeIfPresent(Int.self, forKey: .bigram_entries) ?? 0
+        last_sync_secs = try c.decode(UInt64.self, forKey: .last_sync_secs)
+        auto_sync_enabled = try c.decode(Bool.self, forKey: .auto_sync_enabled)
+        sync_interval_hours = try c.decode(UInt64.self, forKey: .sync_interval_hours)
+        sync_status_message = try c.decode(String.self, forKey: .sync_status_message)
+    }
 }
 
 struct KeyResponseDTO: Codable {
@@ -88,19 +100,328 @@ struct KeyResponseDTO: Codable {
     let snapshot: UiSnapshotDTO
 }
 
-struct FuzzyPinyinConfigDTO: Codable {
+struct FuzzyCustomRuleDTO: Codable, Identifiable, Equatable {
+    var id: String
+    var from: String
+    var to: String
+    var bidirectional: Bool
+    /// "auto" | "initial" | "final" | "syllable"
+    var scope: String
     var enabled: Bool
+    var note: String
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        from: String,
+        to: String,
+        bidirectional: Bool = true,
+        scope: String = "auto",
+        enabled: Bool = true,
+        note: String = ""
+    ) {
+        self.id = id.isEmpty ? UUID().uuidString.lowercased() : id
+        self.from = from
+        self.to = to
+        self.bidirectional = bidirectional
+        self.scope = Self.normalizeScope(scope)
+        self.enabled = enabled
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedFrom = try c.decodeIfPresent(String.self, forKey: .from) ?? ""
+        let decodedTo = try c.decodeIfPresent(String.self, forKey: .to) ?? ""
+        let decodedBidirectional = try c.decodeIfPresent(Bool.self, forKey: .bidirectional) ?? true
+        let decodedScope = Self.normalizeScope(try c.decodeIfPresent(String.self, forKey: .scope) ?? "auto")
+        let decodedId = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.id = decodedId.isEmpty
+            ? "custom_\(decodedFrom)_\(decodedTo)_\(decodedScope)_\(decodedBidirectional ? "bi" : "uni")"
+            : decodedId
+        self.from = decodedFrom
+        self.to = decodedTo
+        self.bidirectional = decodedBidirectional
+        self.scope = decodedScope
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+    }
+
+    private static func normalizeScope(_ raw: String) -> String {
+        switch raw {
+        case "auto", "initial", "final", "syllable":
+            return raw
+        default:
+            return "auto"
+        }
+    }
+}
+
+struct FuzzyPinyinConfigDTO: Codable, Equatable {
+    // Master toggle
+    var enabled: Bool
+
+    // 13 Initials
     var z_zh: Bool
     var c_ch: Bool
     var s_sh: Bool
     var l_n: Bool
     var f_h: Bool
     var r_l: Bool
+    var r_y: Bool
+    var g_k: Bool
+    var b_p: Bool
+    var d_t: Bool
+    var j_z: Bool
+    var q_c: Bool
+    var x_s: Bool
+
+    // 12 Finals
     var an_ang: Bool
     var en_eng: Bool
     var in_ing: Bool
     var ian_iang: Bool
     var uan_uang: Bool
+    var eng_ong: Bool
+    var un_ong: Bool
+    var in_en: Bool
+    var uo_o: Bool
+    var ai_ei: Bool
+    var ao_ou: Bool
+    var iong_un: Bool
+
+    // 6 Dialect Syllable Pairs
+    var wang_huang: Bool
+    var fei_hui: Bool
+    var fu_hu: Bool
+    var fen_hun: Bool
+    var fa_hua: Bool
+    var feng_hong: Bool
+
+    // User-defined custom mappings
+    var custom_rules: [FuzzyCustomRuleDTO]
+
+    init(
+        enabled: Bool = true,
+        z_zh: Bool = true,
+        c_ch: Bool = true,
+        s_sh: Bool = true,
+        l_n: Bool = true,
+        f_h: Bool = false,
+        r_l: Bool = false,
+        r_y: Bool = false,
+        g_k: Bool = false,
+        b_p: Bool = false,
+        d_t: Bool = false,
+        j_z: Bool = false,
+        q_c: Bool = false,
+        x_s: Bool = false,
+        an_ang: Bool = true,
+        en_eng: Bool = true,
+        in_ing: Bool = true,
+        ian_iang: Bool = false,
+        uan_uang: Bool = false,
+        eng_ong: Bool = false,
+        un_ong: Bool = false,
+        in_en: Bool = false,
+        uo_o: Bool = false,
+        ai_ei: Bool = false,
+        ao_ou: Bool = false,
+        iong_un: Bool = false,
+        wang_huang: Bool = false,
+        fei_hui: Bool = false,
+        fu_hu: Bool = false,
+        fen_hun: Bool = false,
+        fa_hua: Bool = false,
+        feng_hong: Bool = false,
+        custom_rules: [FuzzyCustomRuleDTO] = []
+    ) {
+        self.enabled = enabled
+        self.z_zh = z_zh
+        self.c_ch = c_ch
+        self.s_sh = s_sh
+        self.l_n = l_n
+        self.f_h = f_h
+        self.r_l = r_l
+        self.r_y = r_y
+        self.g_k = g_k
+        self.b_p = b_p
+        self.d_t = d_t
+        self.j_z = j_z
+        self.q_c = q_c
+        self.x_s = x_s
+        self.an_ang = an_ang
+        self.en_eng = en_eng
+        self.in_ing = in_ing
+        self.ian_iang = ian_iang
+        self.uan_uang = uan_uang
+        self.eng_ong = eng_ong
+        self.un_ong = un_ong
+        self.in_en = in_en
+        self.uo_o = uo_o
+        self.ai_ei = ai_ei
+        self.ao_ou = ao_ou
+        self.iong_un = iong_un
+        self.wang_huang = wang_huang
+        self.fei_hui = fei_hui
+        self.fu_hu = fu_hu
+        self.fen_hun = fen_hun
+        self.fa_hua = fa_hua
+        self.feng_hong = feng_hong
+        self.custom_rules = custom_rules
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+
+        z_zh = try c.decodeIfPresent(Bool.self, forKey: .z_zh) ?? true
+        c_ch = try c.decodeIfPresent(Bool.self, forKey: .c_ch) ?? true
+        s_sh = try c.decodeIfPresent(Bool.self, forKey: .s_sh) ?? true
+        l_n = try c.decodeIfPresent(Bool.self, forKey: .l_n) ?? true
+        f_h = try c.decodeIfPresent(Bool.self, forKey: .f_h) ?? false
+        r_l = try c.decodeIfPresent(Bool.self, forKey: .r_l) ?? false
+        r_y = try c.decodeIfPresent(Bool.self, forKey: .r_y) ?? false
+        g_k = try c.decodeIfPresent(Bool.self, forKey: .g_k) ?? false
+        b_p = try c.decodeIfPresent(Bool.self, forKey: .b_p) ?? false
+        d_t = try c.decodeIfPresent(Bool.self, forKey: .d_t) ?? false
+        j_z = try c.decodeIfPresent(Bool.self, forKey: .j_z) ?? false
+        q_c = try c.decodeIfPresent(Bool.self, forKey: .q_c) ?? false
+        x_s = try c.decodeIfPresent(Bool.self, forKey: .x_s) ?? false
+
+        an_ang = try c.decodeIfPresent(Bool.self, forKey: .an_ang) ?? true
+        en_eng = try c.decodeIfPresent(Bool.self, forKey: .en_eng) ?? true
+        in_ing = try c.decodeIfPresent(Bool.self, forKey: .in_ing) ?? true
+        ian_iang = try c.decodeIfPresent(Bool.self, forKey: .ian_iang) ?? false
+        uan_uang = try c.decodeIfPresent(Bool.self, forKey: .uan_uang) ?? false
+        eng_ong = try c.decodeIfPresent(Bool.self, forKey: .eng_ong) ?? false
+        un_ong = try c.decodeIfPresent(Bool.self, forKey: .un_ong) ?? false
+        in_en = try c.decodeIfPresent(Bool.self, forKey: .in_en) ?? false
+        uo_o = try c.decodeIfPresent(Bool.self, forKey: .uo_o) ?? false
+        ai_ei = try c.decodeIfPresent(Bool.self, forKey: .ai_ei) ?? false
+        ao_ou = try c.decodeIfPresent(Bool.self, forKey: .ao_ou) ?? false
+        iong_un = try c.decodeIfPresent(Bool.self, forKey: .iong_un) ?? false
+
+        wang_huang = try c.decodeIfPresent(Bool.self, forKey: .wang_huang) ?? false
+        fei_hui = try c.decodeIfPresent(Bool.self, forKey: .fei_hui) ?? false
+        fu_hu = try c.decodeIfPresent(Bool.self, forKey: .fu_hu) ?? false
+        fen_hun = try c.decodeIfPresent(Bool.self, forKey: .fen_hun) ?? false
+        fa_hua = try c.decodeIfPresent(Bool.self, forKey: .fa_hua) ?? false
+        feng_hong = try c.decodeIfPresent(Bool.self, forKey: .feng_hong) ?? false
+
+        custom_rules = try c.decodeIfPresent([FuzzyCustomRuleDTO].self, forKey: .custom_rules) ?? []
+    }
+
+    // MARK: - Built-in Regional Presets (preserve `enabled` and `custom_rules`)
+
+    mutating func clearAllBuiltinRules() {
+        z_zh = false
+        c_ch = false
+        s_sh = false
+        l_n = false
+        f_h = false
+        r_l = false
+        r_y = false
+        g_k = false
+        b_p = false
+        d_t = false
+        j_z = false
+        q_c = false
+        x_s = false
+
+        an_ang = false
+        en_eng = false
+        in_ing = false
+        ian_iang = false
+        uan_uang = false
+        eng_ong = false
+        un_ong = false
+        in_en = false
+        uo_o = false
+        ai_ei = false
+        ao_ou = false
+        iong_un = false
+
+        wang_huang = false
+        fei_hui = false
+        fu_hu = false
+        fen_hun = false
+        fa_hua = false
+        feng_hong = false
+    }
+
+    mutating func applyDefaultPreset() {
+        clearAllBuiltinRules()
+        z_zh = true
+        c_ch = true
+        s_sh = true
+        l_n = true
+        an_ang = true
+        en_eng = true
+        in_ing = true
+    }
+
+    mutating func applySouthernPreset() {
+        clearAllBuiltinRules()
+        z_zh = true
+        c_ch = true
+        s_sh = true
+        l_n = true
+        f_h = true
+        an_ang = true
+        en_eng = true
+        in_ing = true
+        ian_iang = true
+        uan_uang = true
+        wang_huang = true
+        fei_hui = true
+        fu_hu = true
+        fen_hun = true
+    }
+
+    mutating func applySouthwestPreset() {
+        clearAllBuiltinRules()
+        z_zh = true
+        c_ch = true
+        s_sh = true
+        l_n = true
+        f_h = true
+        an_ang = true
+        en_eng = true
+        in_ing = true
+        eng_ong = true
+        un_ong = true
+        iong_un = true
+        fei_hui = true
+        fu_hu = true
+        fen_hun = true
+        feng_hong = true
+    }
+
+    mutating func applyCantoneseMinPreset() {
+        clearAllBuiltinRules()
+        z_zh = true
+        c_ch = true
+        s_sh = true
+        l_n = true
+        f_h = true
+        r_l = true
+        r_y = true
+        j_z = true
+        q_c = true
+        x_s = true
+        an_ang = true
+        en_eng = true
+        in_ing = true
+        ian_iang = true
+        uan_uang = true
+        in_en = true
+        uo_o = true
+        wang_huang = true
+        fei_hui = true
+        fu_hu = true
+        fa_hua = true
+        feng_hong = true
+    }
 }
 
 struct ShortcutConfigDTO: Codable {
@@ -176,12 +497,20 @@ struct AppConfigDTO: Codable {
     var fuzzy_pinyin: FuzzyPinyinConfigDTO
     var pinyin_scheme: String
     var jianpin_enabled: Bool
+    var enable_chinese_mixed_english: Bool
     var shortcuts: ShortcutConfigDTO
     var dict_auto_sync_enabled: Bool
     var dict_sync_interval_hours: UInt64
     var dict_last_sync_secs: UInt64
     var dict_google_source_url: String
     var dict_cedict_source_url: String
+    var dict_sync_wanxiang_enabled: Bool
+    var dict_sync_zhwiki_enabled: Bool
+    var dict_sync_phrase_pinyin_enabled: Bool
+    var dict_wanxiang_source_url: String
+    var dict_zhwiki_source_url: String
+    var dict_phrase_pinyin_source_url: String
+    var dict_custom_source_urls: [String]
     var clipboard_history_enabled: Bool
     var clipboard_max_items: Int
     var auto_check_updates: Bool
@@ -210,12 +539,20 @@ struct AppConfigDTO: Codable {
         fuzzy_pinyin: FuzzyPinyinConfigDTO,
         pinyin_scheme: String,
         jianpin_enabled: Bool,
+        enable_chinese_mixed_english: Bool = true,
         shortcuts: ShortcutConfigDTO,
         dict_auto_sync_enabled: Bool,
         dict_sync_interval_hours: UInt64,
         dict_last_sync_secs: UInt64,
         dict_google_source_url: String,
         dict_cedict_source_url: String,
+        dict_sync_wanxiang_enabled: Bool = true,
+        dict_sync_zhwiki_enabled: Bool = true,
+        dict_sync_phrase_pinyin_enabled: Bool = true,
+        dict_wanxiang_source_url: String = "",
+        dict_zhwiki_source_url: String = "",
+        dict_phrase_pinyin_source_url: String = "",
+        dict_custom_source_urls: [String] = [],
         clipboard_history_enabled: Bool = true,
         clipboard_max_items: Int = 50,
         auto_check_updates: Bool = true,
@@ -243,12 +580,20 @@ struct AppConfigDTO: Codable {
         self.fuzzy_pinyin = fuzzy_pinyin
         self.pinyin_scheme = pinyin_scheme
         self.jianpin_enabled = jianpin_enabled
+        self.enable_chinese_mixed_english = enable_chinese_mixed_english
         self.shortcuts = shortcuts
         self.dict_auto_sync_enabled = dict_auto_sync_enabled
         self.dict_sync_interval_hours = dict_sync_interval_hours
         self.dict_last_sync_secs = dict_last_sync_secs
         self.dict_google_source_url = dict_google_source_url
         self.dict_cedict_source_url = dict_cedict_source_url
+        self.dict_sync_wanxiang_enabled = dict_sync_wanxiang_enabled
+        self.dict_sync_zhwiki_enabled = dict_sync_zhwiki_enabled
+        self.dict_sync_phrase_pinyin_enabled = dict_sync_phrase_pinyin_enabled
+        self.dict_wanxiang_source_url = dict_wanxiang_source_url
+        self.dict_zhwiki_source_url = dict_zhwiki_source_url
+        self.dict_phrase_pinyin_source_url = dict_phrase_pinyin_source_url
+        self.dict_custom_source_urls = dict_custom_source_urls
         self.clipboard_history_enabled = clipboard_history_enabled
         self.clipboard_max_items = clipboard_max_items
         self.auto_check_updates = auto_check_updates
@@ -276,15 +621,23 @@ struct AppConfigDTO: Codable {
         candidates_per_page = min(9, max(3, try c.decodeIfPresent(Int.self, forKey: .candidates_per_page) ?? 6))
         expandable_candidates_enabled = try c.decode(Bool.self, forKey: .expandable_candidates_enabled)
         active_theme_id = try c.decode(String.self, forKey: .active_theme_id)
-        fuzzy_pinyin = try c.decode(FuzzyPinyinConfigDTO.self, forKey: .fuzzy_pinyin)
+        fuzzy_pinyin = try c.decodeIfPresent(FuzzyPinyinConfigDTO.self, forKey: .fuzzy_pinyin) ?? FuzzyPinyinConfigDTO()
         pinyin_scheme = try c.decodeIfPresent(String.self, forKey: .pinyin_scheme) ?? "full_pinyin"
         jianpin_enabled = try c.decodeIfPresent(Bool.self, forKey: .jianpin_enabled) ?? true
+        enable_chinese_mixed_english = try c.decodeIfPresent(Bool.self, forKey: .enable_chinese_mixed_english) ?? true
         shortcuts = try c.decode(ShortcutConfigDTO.self, forKey: .shortcuts)
         dict_auto_sync_enabled = try c.decodeIfPresent(Bool.self, forKey: .dict_auto_sync_enabled) ?? true
         dict_sync_interval_hours = try c.decodeIfPresent(UInt64.self, forKey: .dict_sync_interval_hours) ?? 168
         dict_last_sync_secs = try c.decodeIfPresent(UInt64.self, forKey: .dict_last_sync_secs) ?? 0
         dict_google_source_url = try c.decodeIfPresent(String.self, forKey: .dict_google_source_url) ?? ""
         dict_cedict_source_url = try c.decodeIfPresent(String.self, forKey: .dict_cedict_source_url) ?? ""
+        dict_sync_wanxiang_enabled = try c.decodeIfPresent(Bool.self, forKey: .dict_sync_wanxiang_enabled) ?? true
+        dict_sync_zhwiki_enabled = try c.decodeIfPresent(Bool.self, forKey: .dict_sync_zhwiki_enabled) ?? true
+        dict_sync_phrase_pinyin_enabled = try c.decodeIfPresent(Bool.self, forKey: .dict_sync_phrase_pinyin_enabled) ?? true
+        dict_wanxiang_source_url = try c.decodeIfPresent(String.self, forKey: .dict_wanxiang_source_url) ?? ""
+        dict_zhwiki_source_url = try c.decodeIfPresent(String.self, forKey: .dict_zhwiki_source_url) ?? ""
+        dict_phrase_pinyin_source_url = try c.decodeIfPresent(String.self, forKey: .dict_phrase_pinyin_source_url) ?? ""
+        dict_custom_source_urls = try c.decodeIfPresent([String].self, forKey: .dict_custom_source_urls) ?? []
         clipboard_history_enabled = try c.decodeIfPresent(Bool.self, forKey: .clipboard_history_enabled) ?? true
         clipboard_max_items = try c.decodeIfPresent(Int.self, forKey: .clipboard_max_items) ?? 50
         auto_check_updates = try c.decodeIfPresent(Bool.self, forKey: .auto_check_updates) ?? true
