@@ -1,5 +1,6 @@
-import Cocoa
+import ApplicationServices
 import Carbon
+import Cocoa
 import CryptoKit
 import InputMethodKit
 import SwiftUI
@@ -134,11 +135,13 @@ final class ClipboardPanelViewModel: ObservableObject {
     @Published var selectedIndex: Int = 0
     @Published var theme: ThemeDefinitionDTO?
     @Published var uiLanguage: String = "system"
+    @Published var needsAccessibilityForAutoPaste: Bool = false
 
     var onPaste: ((ClipboardItemDTO) -> Void)?
     var onTogglePin: ((String) -> Void)?
     var onDelete: ((String) -> Void)?
     var onClearUnpinned: (() -> Void)?
+    var onGrantAccessibility: (() -> Void)?
     var onClose: (() -> Void)?
 }
 
@@ -150,17 +153,14 @@ final class ClipboardPanelManager {
     private let viewModel = ClipboardPanelViewModel()
     private let hostingView: FirstMouseHostingView<ClipboardHistoryPanelView>
     private var globalClickMonitor: Any?
+    private var appSwitchObserver: NSObjectProtocol?
     private var activeClient: Any?
+    private var lastResolvedAnchorRect: NSRect = .zero
+    private var activeIsHighOverlay: Bool = false
 
-    private struct ParsedShortcut {
-        let raw: String
-        let ctrl: Bool
-        let shift: Bool
-        let alt: Bool
-        let cmd: Bool
-        let key: String
-    }
-    private var cachedShortcut: ParsedShortcut?
+    private var toastPanel: NonActivatingCandidatePanel?
+    private var toastHostingController: NSHostingController<ClipboardCopiedToastView>?
+    private var toastHideWorkItem: DispatchWorkItem?
 
     private(set) var isVisible: Bool = false
 
@@ -206,6 +206,9 @@ final class ClipboardPanelManager {
             guard let self = self else { return }
             self.applyItems(self.bridge.clearClipboard(includePinned: false))
         }
+        viewModel.onGrantAccessibility = {
+            AccessibilityPasteHelper.promptAndOpenSettingsInDaemon()
+        }
         viewModel.onClose = { [weak self] in
             self?.hide()
         }
@@ -220,25 +223,85 @@ final class ClipboardPanelManager {
     }
 
     func show(client: Any?) {
-        activeClient = client
+        let liveClient: Any? = LLIMKInputController.isKeylingCurrentlyActiveInputSource() ? client : nil
+        activeClient = liveClient
+
         let cfg = bridge.getConfig()
         L10n.shared.apply(setting: cfg?.ui_language)
         viewModel.uiLanguage = cfg?.ui_language ?? "system"
         viewModel.theme = bridge.getActiveTheme()
-        applyItems(bridge.listClipboard())
+        let items = bridge.listClipboard()
+        viewModel.needsAccessibilityForAutoPaste = computeNeedsAccessibilityBanner(items: items)
+        applyItems(items)
         viewModel.selectedIndex = 0
 
         // Hide candidate panel so both popups never overlap
         CandidateWindowManager.shared.hide()
 
-        let levelInfo = CandidateWindowManager.resolveWindowLevel(for: client)
+        let levelInfo: (level: NSWindow.Level, isHighOverlay: Bool)
+        if let liveClient = liveClient {
+            levelInfo = CandidateWindowManager.resolveWindowLevel(for: liveClient)
+        } else {
+            levelInfo = Self.resolveWindowLevelWithoutClient()
+        }
+        activeIsHighOverlay = levelInfo.isHighOverlay
         if panel.level != levelInfo.level {
             panel.level = levelInfo.level
         }
 
+        let anchor = resolveAnchorRect(client: liveClient)
+        lastResolvedAnchorRect = anchor
+        updatePanelGeometry(anchor: anchor)
+
+        panel.orderFrontRegardless()
+        isVisible = true
+        GlobalClipboardHotkeyManager.shared.registerNavigationHotKeys()
+        installOutsideClickMonitor()
+        installAppSwitchObserver()
+    }
+
+    func hide() {
+        // CRITICAL SAFETY: Always unregister transient bare navigation hotkeys & remove observers FIRST
+        GlobalClipboardHotkeyManager.shared.unregisterNavigationHotKeys()
+        removeOutsideClickMonitor()
+        removeAppSwitchObserver()
+        activeClient = nil
+        activeIsHighOverlay = false
+
+        guard isVisible else { return }
+        isVisible = false
+        panel.orderOut(nil)
+    }
+
+    func refreshItemsIfVisible(_ items: [ClipboardItemDTO]) {
+        guard isVisible else { return }
+        let prevBanner = viewModel.needsAccessibilityForAutoPaste
+        let prevCount = viewModel.items.count
+        applyItems(items)
+        viewModel.needsAccessibilityForAutoPaste = computeNeedsAccessibilityBanner(items: items)
+        if prevBanner != viewModel.needsAccessibilityForAutoPaste || prevCount != items.count {
+            updatePanelGeometry(anchor: lastResolvedAnchorRect)
+        }
+    }
+
+    func refreshAccessibilityBannerIfVisible() {
+        guard isVisible else { return }
+        let updated = computeNeedsAccessibilityBanner(items: viewModel.items)
+        if viewModel.needsAccessibilityForAutoPaste != updated {
+            viewModel.needsAccessibilityForAutoPaste = updated
+            updatePanelGeometry(anchor: lastResolvedAnchorRect)
+        }
+    }
+
+    private func computePanelSize() -> NSSize {
+        let baseHeight = viewModel.items.isEmpty ? 210 : min(410, max(230, 84 + viewModel.items.count * 64))
+        let bannerHeight = viewModel.needsAccessibilityForAutoPaste ? 28 : 0
+        return NSSize(width: 348, height: baseHeight + bannerHeight)
+    }
+
+    private func updatePanelGeometry(anchor: NSRect) {
         let cornerRadius = viewModel.theme?.layout.corner_radius ?? 12.0
-        let panelSize = NSSize(width: 348, height: viewModel.items.isEmpty ? 210 : min(410, max(230, 84 + viewModel.items.count * 64)))
-        let anchor = resolveAnchorRect(client: client)
+        let panelSize = computePanelSize()
         let origin = computeOrigin(anchor: anchor, panelSize: panelSize)
         panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
         hostingView.frame = NSRect(origin: .zero, size: panelSize)
@@ -246,33 +309,96 @@ final class ClipboardPanelManager {
         panel.contentView?.layer?.cornerRadius = CGFloat(cornerRadius)
         panel.contentView?.layer?.masksToBounds = true
         panel.invalidateShadow()
-        panel.orderFrontRegardless()
-        isVisible = true
-        installOutsideClickMonitor()
     }
 
-    func hide() {
-        guard isVisible else { return }
-        isVisible = false
-        panel.orderOut(nil)
-        removeOutsideClickMonitor()
+    private func computeNeedsAccessibilityBanner(items: [ClipboardItemDTO]) -> Bool {
+        guard !AccessibilityPasteHelper.canSimulatePasteInDaemon() else {
+            return false
+        }
+        if !LLIMKInputController.isKeylingCurrentlyActiveInputSource() {
+            return true
+        }
+        return items.contains { $0.content_type == "image" }
     }
 
-    func refreshItemsIfVisible(_ items: [ClipboardItemDTO]) {
-        guard isVisible else { return }
-        applyItems(items)
+    // MARK: - Unified Navigation Actions (Shared by IMK & Carbon Global Hotkeys)
+
+    func performNavigationAction(_ action: ClipboardNavigationAction) {
+        guard isVisible else {
+            GlobalClipboardHotkeyManager.shared.unregisterNavigationHotKeys()
+            return
+        }
+        switch action {
+        case .moveUp:
+            moveSelection(delta: -1)
+        case .moveDown:
+            moveSelection(delta: 1)
+        case .pasteSelected:
+            pasteSelected()
+        case .pasteAtIndex(let idx):
+            pasteAtIndex(idx)
+        case .togglePinSelected:
+            togglePinSelected()
+        case .deleteSelected:
+            deleteSelected()
+        case .close:
+            hide()
+        }
     }
 
-    /// Keyboard navigation while the Win+V clipboard panel is open.
+    func moveSelection(delta: Int) {
+        guard !viewModel.items.isEmpty else { return }
+        let next = min(max(0, viewModel.selectedIndex + delta), viewModel.items.count - 1)
+        viewModel.selectedIndex = next
+    }
+
+    func pasteSelected() {
+        if viewModel.selectedIndex >= 0 && viewModel.selectedIndex < viewModel.items.count {
+            paste(item: viewModel.items[viewModel.selectedIndex])
+        } else {
+            hide()
+        }
+    }
+
+    func pasteAtIndex(_ index: Int) {
+        guard index >= 0 && index < viewModel.items.count else { return }
+        paste(item: viewModel.items[index])
+    }
+
+    func togglePinSelected() {
+        guard viewModel.selectedIndex >= 0 && viewModel.selectedIndex < viewModel.items.count else { return }
+        let id = viewModel.items[viewModel.selectedIndex].id
+        applyItems(bridge.toggleClipboardPin(id: id))
+    }
+
+    func deleteSelected() {
+        guard viewModel.selectedIndex >= 0 && viewModel.selectedIndex < viewModel.items.count else { return }
+        let id = viewModel.items[viewModel.selectedIndex].id
+        let prevCount = viewModel.items.count
+        let prevBanner = viewModel.needsAccessibilityForAutoPaste
+        let updated = bridge.deleteClipboardItem(id: id)
+        applyItems(updated)
+        viewModel.needsAccessibilityForAutoPaste = computeNeedsAccessibilityBanner(items: updated)
+        if isVisible && (updated.count != prevCount || viewModel.needsAccessibilityForAutoPaste != prevBanner) {
+            updatePanelGeometry(anchor: lastResolvedAnchorRect)
+        }
+    }
+
+    /// Keyboard navigation while the Win+V clipboard panel is open (IMK event stream path).
     /// Returns `true` when the keystroke is consumed by the clipboard panel.
     func handleKeyEvent(_ event: NSEvent, client: Any?) -> Bool {
         guard isVisible else { return false }
-        activeClient = client ?? activeClient
+        if LLIMKInputController.isKeylingCurrentlyActiveInputSource(), let client = client {
+            activeClient = client
+        }
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         // Pressing the configured open_clipboard shortcut again closes the panel
+        // (ignore duplicate IMK event if the Carbon global toggle just opened the panel <150ms ago)
         if matchesConfiguredShortcut(event) {
-            hide()
+            if !GlobalClipboardHotkeyManager.shared.didRecentlyTriggerGlobalToggle {
+                hide()
+            }
             return true
         }
 
@@ -281,27 +407,16 @@ final class ClipboardPanelManager {
             hide()
             return true
         case kVK_DownArrow:
-            if !viewModel.items.isEmpty {
-                viewModel.selectedIndex = min(viewModel.selectedIndex + 1, viewModel.items.count - 1)
-            }
+            moveSelection(delta: 1)
             return true
         case kVK_UpArrow:
-            if !viewModel.items.isEmpty {
-                viewModel.selectedIndex = max(viewModel.selectedIndex - 1, 0)
-            }
+            moveSelection(delta: -1)
             return true
         case kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space:
-            if viewModel.selectedIndex >= 0 && viewModel.selectedIndex < viewModel.items.count {
-                paste(item: viewModel.items[viewModel.selectedIndex])
-            } else {
-                hide()
-            }
+            pasteSelected()
             return true
         case kVK_Delete, kVK_ForwardDelete:
-            if viewModel.selectedIndex >= 0 && viewModel.selectedIndex < viewModel.items.count {
-                let id = viewModel.items[viewModel.selectedIndex].id
-                applyItems(bridge.deleteClipboardItem(id: id))
-            }
+            deleteSelected()
             return true
         default:
             break
@@ -311,17 +426,11 @@ final class ClipboardPanelManager {
         if mods.intersection([.command, .control, .option]).isEmpty,
            let ch = event.charactersIgnoringModifiers?.lowercased(), ch.count == 1 {
             if let d = Int(ch), d >= 1 && d <= 9 {
-                let idx = d - 1
-                if idx < viewModel.items.count {
-                    paste(item: viewModel.items[idx])
-                }
+                pasteAtIndex(d - 1)
                 return true
             }
             if ch == "p" {
-                if viewModel.selectedIndex >= 0 && viewModel.selectedIndex < viewModel.items.count {
-                    let id = viewModel.items[viewModel.selectedIndex].id
-                    applyItems(bridge.toggleClipboardPin(id: id))
-                }
+                togglePinSelected()
                 return true
             }
         }
@@ -336,46 +445,7 @@ final class ClipboardPanelManager {
               !binding.isEmpty else {
             return false
         }
-        let parsed: ParsedShortcut
-        if let cached = cachedShortcut, cached.raw == binding {
-            parsed = cached
-        } else {
-            let trimmed = binding.trimmingCharacters(in: .whitespacesAndNewlines)
-            var reqCtrl = false
-            var reqShift = false
-            var reqAlt = false
-            var reqCmd = false
-            var reqKey = ""
-            for raw in trimmed.split(separator: "+") {
-                let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                switch tok {
-                case "ctrl", "control": reqCtrl = true
-                case "shift": reqShift = true
-                case "alt", "option", "opt": reqAlt = true
-                case "cmd", "command", "meta", "super": reqCmd = true
-                default: reqKey = tok
-                }
-            }
-            parsed = ParsedShortcut(raw: binding, ctrl: reqCtrl, shift: reqShift, alt: reqAlt, cmd: reqCmd, key: reqKey)
-            cachedShortcut = parsed
-        }
-        guard !parsed.key.isEmpty else { return false }
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if mods.contains(.control) != parsed.ctrl
-            || mods.contains(.shift) != parsed.shift
-            || mods.contains(.option) != parsed.alt
-            || mods.contains(.command) != parsed.cmd {
-            return false
-        }
-        let actualKey = (event.charactersIgnoringModifiers ?? "").lowercased()
-        if actualKey == parsed.key {
-            return true
-        }
-        // Fallback by virtual keycode for common letters (works even when Option/Ctrl remaps chars)
-        if parsed.key == "v" && Int(event.keyCode) == kVK_ANSI_V {
-            return true
-        }
-        return false
+        return GlobalClipboardHotkeyManager.matches(event: event, binding: binding)
     }
 
     private func applyItems(_ items: [ClipboardItemDTO]) {
@@ -387,33 +457,51 @@ final class ClipboardPanelManager {
         }
     }
 
-    private func paste(item: ClipboardItemDTO) {
-        let client = activeClient
-        hide()
+    // MARK: - Cross-Input-Method Pasting & Fallback Copied Toast
 
+    private func paste(item: ClipboardItemDTO) {
+        let liveIMKClient: IMKTextInput? = LLIMKInputController.isKeylingCurrentlyActiveInputSource()
+            ? (activeClient as? IMKTextInput)
+            : nil
+        let anchorForToast = lastResolvedAnchorRect
+        let panelLevelForToast = panel.level
+
+        // Always write selected item onto NSPasteboard.general first so subsequent ⌘V always matches
         let pb = NSPasteboard.general
-        if item.content_type == "image", !item.image_path.isEmpty,
-           let img = NSImage(contentsOfFile: item.image_path) {
+        let isImageItem = (item.content_type == "image")
+        if isImageItem {
             pb.clearContents()
-            pb.writeObjects([img])
+            if !item.image_path.isEmpty, let img = NSImage(contentsOfFile: item.image_path) {
+                pb.writeObjects([img])
+            } else {
+                pb.setString(item.text_content, forType: .string)
+            }
             ClipboardHistoryMonitor.shared.markSelfWrite(changeCount: pb.changeCount)
-            postCmdV()
-            return
+        } else {
+            pb.clearContents()
+            pb.setString(item.text_content, forType: .string)
+            ClipboardHistoryMonitor.shared.markSelfWrite(changeCount: pb.changeCount)
         }
 
-        // Update system pasteboard too so subsequent Cmd+V matches
-        pb.clearContents()
-        pb.setString(item.text_content, forType: .string)
-        ClipboardHistoryMonitor.shared.markSelfWrite(changeCount: pb.changeCount)
-
-        // Direct IMKTextInput insertion works natively in ALL apps without Accessibility permissions!
-        if let textInput = client as? IMKTextInput {
+        // 1. Text item while Keyling is active with a live IMKTextInput client -> instant native insertion (zero permissions!)
+        if !isImageItem, let textInput = liveIMKClient {
+            hide()
             textInput.insertText(
                 item.text_content,
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
+            return
+        }
+
+        // 2. ABC / non-Keyling input source, OR image item -> auto-paste via clean synthetic ⌘V if trusted, else toast
+        let canAutoPaste = AccessibilityPasteHelper.canSimulatePasteInDaemon()
+        hide()
+        if canAutoPaste {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                self?.postCmdV()
+            }
         } else {
-            postCmdV()
+            showCopiedFallbackToast(at: anchorForToast, level: panelLevelForToast)
         }
     }
 
@@ -423,11 +511,89 @@ final class ClipboardPanelManager {
               let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
             return
         }
+        // Explicitly replace flags with ONLY `.maskCommand` so residual physical Ctrl/Shift never becomes ⌃⇧⌘V
         down.flags = .maskCommand
         up.flags = .maskCommand
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
     }
+
+    private func showCopiedFallbackToast(at anchor: NSRect, level: NSWindow.Level) {
+        toastHideWorkItem?.cancel()
+        toastHideWorkItem = nil
+
+        let hud: NonActivatingCandidatePanel
+        let host: NSHostingController<ClipboardCopiedToastView>
+        let rootView = ClipboardCopiedToastView(
+            message: L10n.shared.t(.clipboardCopiedToast),
+            theme: viewModel.theme ?? bridge.getActiveTheme()
+        )
+
+        if let existingHud = toastPanel, let existingHost = toastHostingController {
+            hud = existingHud
+            host = existingHost
+            host.rootView = rootView
+        } else {
+            let newHud = NonActivatingCandidatePanel(
+                contentRect: NSRect(x: 0, y: 0, width: 220, height: 36),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            newHud.isOpaque = false
+            newHud.backgroundColor = .clear
+            newHud.hasShadow = true
+            newHud.isFloatingPanel = true
+            newHud.becomesKeyOnlyIfNeeded = true
+            newHud.hidesOnDeactivate = false
+            newHud.level = level
+            newHud.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            newHud.ignoresMouseEvents = true
+
+            let newHost = NSHostingController(rootView: rootView)
+            newHost.sizingOptions = []
+            newHost.view.wantsLayer = true
+            newHost.view.layer?.backgroundColor = NSColor.clear.cgColor
+            newHud.contentView = newHost.view
+
+            toastPanel = newHud
+            toastHostingController = newHost
+            hud = newHud
+            host = newHost
+        }
+
+        if hud.level != level {
+            hud.level = level
+        }
+
+        let measured = host.sizeThatFits(in: CGSize(width: 380, height: 64))
+        let toastSize = NSSize(
+            width: max(150, min(380, ceil(measured.width))),
+            height: max(32, min(64, ceil(measured.height)))
+        )
+        let effectiveAnchor: NSRect
+        if anchor.width > 0 || anchor.height > 0, (abs(anchor.origin.x) > 1 || abs(anchor.origin.y) > 1) {
+            effectiveAnchor = anchor
+        } else {
+            let mouse = NSEvent.mouseLocation
+            effectiveAnchor = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
+        }
+        let origin = computeOrigin(anchor: effectiveAnchor, panelSize: toastSize)
+        hud.setFrame(NSRect(origin: origin, size: toastSize), display: true)
+        host.view.frame = NSRect(origin: .zero, size: toastSize)
+        host.view.layoutSubtreeIfNeeded()
+        hud.invalidateShadow()
+        hud.orderFrontRegardless()
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.toastPanel?.orderOut(nil)
+            self?.toastHideWorkItem = nil
+        }
+        toastHideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+    }
+
+    // MARK: - Outside-Click & App-Switch Lifecycle Monitors
 
     private func installOutsideClickMonitor() {
         removeOutsideClickMonitor()
@@ -447,17 +613,160 @@ final class ClipboardPanelManager {
         }
     }
 
+    private func installAppSwitchObserver() {
+        removeAppSwitchObserver()
+        appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.hide()
+        }
+    }
+
+    private func removeAppSwitchObserver() {
+        if let obs = appSwitchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appSwitchObserver = nil
+        }
+    }
+
+    // MARK: - Smart Window Level & Caret Positioning (IMK Client -> Accessibility Caret -> Mouse)
+
+    /// Elevates window level above high-layer screenshot/popup overlays (e.g. WeChat/QQ screenshot toolbars
+    /// in `ABC` mode where `client == nil`) by inspecting the frontmost app's on-screen `CGWindowList` layers.
+    private static func resolveWindowLevelWithoutClient() -> (level: NSWindow.Level, isHighOverlay: Bool) {
+        let popUpThreshold = Int(CGWindowLevelForKey(.popUpMenuWindow)) // 101
+        let maxAllowed = Int(CGWindowLevelForKey(.maximumWindow)) - 2
+
+        if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            var maxOverlayLayer: Int?
+            for info in windowList {
+                guard let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                      ownerPid == frontPid,
+                      let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue else {
+                    continue
+                }
+                let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+                guard alpha > 0.01 else { continue }
+                if layer >= popUpThreshold {
+                    maxOverlayLayer = max(maxOverlayLayer ?? layer, layer)
+                }
+            }
+            if let maxLayer = maxOverlayLayer {
+                let elevated = min(maxAllowed, maxLayer + 5)
+                return (NSWindow.Level(rawValue: elevated), true)
+            }
+        }
+        return (CandidateWindowManager.defaultNormalPanelLevel, false)
+    }
+
     private func resolveAnchorRect(client: Any?) -> NSRect {
-        if let resolved = CandidateWindowManager.resolveValidAnchorRect(from: client) {
+        if let client = client,
+           let resolved = CandidateWindowManager.resolveValidAnchorRect(from: client) {
             return resolved
+        }
+        if AccessibilityPasteHelper.canSimulatePasteInDaemon(),
+           let axCaret = Self.resolveAccessibilityFocusedCaretRect() {
+            return axCaret
         }
         let mouse = NSEvent.mouseLocation
         return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
     }
 
+    /// Queries the system-wide focused Accessibility element's selected text range bounds and converts
+    /// Quartz top-left screen coordinates (`(0,0)` at primary display top-left) to AppKit bottom-left coordinates.
+    private static func resolveAccessibilityFocusedCaretRect() -> NSRect? {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        let focusErr = AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedRef
+        )
+        guard focusErr == .success,
+              let focusedRef = focusedRef,
+              CFGetTypeID(focusedRef) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let focusedElement = unsafeBitCast(focusedRef, to: AXUIElement.self)
+
+        var rangeRef: CFTypeRef?
+        let rangeErr = AXUIElementCopyAttributeValue(
+            focusedElement,
+            kAXSelectedTextRangeAttribute as CFString,
+            &rangeRef
+        )
+        guard rangeErr == .success,
+              let rangeRef = rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
+            return nil
+        }
+        let rangeVal = unsafeBitCast(rangeRef, to: AXValue.self)
+        guard AXValueGetType(rangeVal) == .cfRange else {
+            return nil
+        }
+
+        var boundsRef: CFTypeRef?
+        let boundsErr = AXUIElementCopyParameterizedAttributeValue(
+            focusedElement,
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            rangeVal,
+            &boundsRef
+        )
+        guard boundsErr == .success,
+              let boundsRef = boundsRef,
+              CFGetTypeID(boundsRef) == AXValueGetTypeID() else {
+            return nil
+        }
+        let boundsVal = unsafeBitCast(boundsRef, to: AXValue.self)
+        var cgRect = CGRect.zero
+        guard AXValueGetValue(boundsVal, .cgRect, &cgRect) else {
+            return nil
+        }
+        return convertQuartzCaretRectToAppKit(cgRect)
+    }
+
+    private static func convertQuartzCaretRectToAppKit(_ cgRect: CGRect) -> NSRect? {
+        guard cgRect.origin.x.isFinite,
+              cgRect.origin.y.isFinite,
+              cgRect.size.width.isFinite,
+              cgRect.size.height.isFinite else {
+            return nil
+        }
+        // Reject uninitialized / zero bounds (note: a live text insertion caret can have width == 0 and height > 0)
+        guard cgRect.size.width >= 0,
+              cgRect.size.height > 1,
+              cgRect.size.height <= 360,
+              (abs(cgRect.origin.x) > 1 || abs(cgRect.origin.y) > 1) else {
+            return nil
+        }
+        let primaryScreen = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first
+        guard let primaryHeight = primaryScreen?.frame.height, primaryHeight > 0 else {
+            return nil
+        }
+        let appKitY = primaryHeight - cgRect.origin.y - cgRect.size.height
+        let converted = NSRect(
+            x: cgRect.origin.x,
+            y: appKitY,
+            width: max(cgRect.size.width, 1),
+            height: min(max(cgRect.size.height, 14), 160)
+        )
+        guard NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -40, dy: -40).contains(converted.origin) }) else {
+            return nil
+        }
+        return converted
+    }
+
     private func computeOrigin(anchor: NSRect, panelSize: NSSize) -> NSPoint {
         let screen = CandidateWindowManager.screenFor(anchor: anchor)
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleFrame: NSRect = {
+            guard let screen = screen else {
+                return NSRect(x: 0, y: 0, width: 1440, height: 900)
+            }
+            return activeIsHighOverlay ? screen.frame.insetBy(dx: 8, dy: 8) : screen.visibleFrame
+        }()
         var x = anchor.origin.x
         var y = anchor.origin.y - panelSize.height - 8
         if y < visibleFrame.minY + 8 {
@@ -473,6 +782,52 @@ final class ClipboardPanelManager {
             x = visibleFrame.minX + 8
         }
         return NSPoint(x: floor(x), y: floor(y))
+    }
+}
+
+// MARK: - Lightweight Non-Activating Fallback Copied Toast HUD
+
+private struct ClipboardCopiedToastView: View {
+    let message: String
+    let theme: ThemeDefinitionDTO?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let tokens = (colorScheme == .dark) ? theme?.tokens.dark : theme?.tokens.light
+        let bgHex = tokens?.background ?? (colorScheme == .dark ? "#1E1F24F0" : "#FFFFFFF2")
+        let borderHex = tokens?.border ?? (colorScheme == .dark ? "#FFFFFF28" : "#00000018")
+        let textHex = tokens?.text_primary ?? (colorScheme == .dark ? "#F2F3F5" : "#1D1D1F")
+        let accentHex = tokens?.accent ?? "#007AFF"
+        let vibrancy = tokens?.vibrancy ?? "popover"
+
+        HStack(spacing: 7) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Color(hex: accentHex))
+            Text(message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(Color(hex: textHex))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .background(
+            ZStack {
+                if vibrancy != "none" {
+                    VibrancyBackgroundView(
+                        vibrancy: vibrancy,
+                        fallbackHex: bgHex,
+                        cornerRadius: 16
+                    )
+                }
+                Color(hex: bgHex)
+            }
+        )
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(Color(hex: borderHex), lineWidth: 1)
+        )
     }
 }
 
@@ -533,6 +888,43 @@ struct ClipboardHistoryPanelView: View {
             Rectangle()
                 .fill(Color(hex: palette.divider))
                 .frame(height: 1)
+
+            // Compact Accessibility auto-paste hint bar (only shown in ABC/other IME mode or with image items when untrusted)
+            if model.needsAccessibilityForAutoPaste {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.raised.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color(hex: palette.accent))
+                    Text(l10n.t(.clipboardPermBannerText))
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Color(hex: palette.textSecondary))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(l10n.t(.clipboardPermGrantBtn))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(Color(hex: palette.accent))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(Color(hex: palette.accent).opacity(0.15))
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(Color(hex: palette.accent).opacity(0.35), lineWidth: 0.75)
+                        )
+                        .contentShape(Capsule())
+                        .overlay(FirstMouseClickOverlay { model.onGrantAccessibility?() })
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color(hex: palette.accent).opacity(0.07))
+
+                Rectangle()
+                    .fill(Color(hex: palette.divider))
+                    .frame(height: 1)
+            }
 
             // Body
             if model.items.isEmpty {

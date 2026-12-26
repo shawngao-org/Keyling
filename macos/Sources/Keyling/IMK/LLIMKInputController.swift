@@ -107,6 +107,27 @@ final class LLIMKInputController: IMKInputController {
         expectedProgrammaticModeId = nil
     }
 
+    static func isKeylingCurrentlyActiveInputSource() -> Bool {
+        currentSystemInputSourceId()?.hasPrefix("com.keyling.inputmethod.Keyling") == true
+    }
+
+    /// Returns the live IMK client ONLY when Keyling is currently the active macOS TIS input source.
+    static var activeClientForGlobalClipboard: Any? {
+        guard isKeylingCurrentlyActiveInputSource() else { return nil }
+        return currentActiveController?.currentEffectiveClient
+    }
+
+    /// Clears any active inline marked text & resets Rust composition before presenting the global Clipboard Panel.
+    static func prepareForGlobalClipboardPanel() {
+        guard isKeylingCurrentlyActiveInputSource() else { return }
+        if let controller = currentActiveController {
+            controller.clearCompositionForClipboardPanel(client: controller.currentEffectiveClient)
+        } else {
+            _ = LlimeBridge.shared.resetComposition()
+            CandidateWindowManager.shared.hide()
+        }
+    }
+
     /// Called by `LLIMKAppDelegate` right before macOS sleeps or locks the screen.
     static func handleWillSleepOrLock() {
         ImkDiagLog.log("handleWillSleepOrLock")
@@ -435,9 +456,14 @@ final class LLIMKInputController: IMKInputController {
     ]
 
     private func clearActiveCompositionForSecureInput(client sender: Any?) {
+        clearCompositionForClipboardPanel(client: sender)
+        ClipboardPanelManager.shared.hide()
+    }
+
+    private func clearCompositionForClipboardPanel(client sender: Any?) {
         ModifierTapCoordinator.shared.clearPendingTap()
         if hadMarkedText {
-            if let textInput = sender as? IMKTextInput {
+            if let textInput = (sender ?? currentEffectiveClient) as? IMKTextInput {
                 textInput.setMarkedText(
                     "",
                     selectionRange: NSRange(location: 0, length: 0),
@@ -450,7 +476,6 @@ final class LLIMKInputController: IMKInputController {
         lastMarkedCaret = -1
         _ = bridge.resetComposition()
         panel.hide()
-        ClipboardPanelManager.shared.hide()
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
@@ -505,24 +530,20 @@ final class LLIMKInputController: IMKInputController {
         // Any normal key press cancels a pending standalone Shift tap
         ModifierTapCoordinator.shared.noteKeyDown()
 
-        // Win+V-style Clipboard History Panel: intercept navigation when visible, or toggle via shortcut
+        // Win+V-style Clipboard History Panel: intercept navigation when visible, or fallback-toggle via shortcut
         if ClipboardPanelManager.shared.isVisible {
             if ClipboardPanelManager.shared.handleKeyEvent(event, client: sender) {
                 return true
             }
-        } else if ClipboardPanelManager.shared.matchesConfiguredShortcut(event) {
-            if hadMarkedText {
-                if let textInput = sender as? IMKTextInput {
-                    textInput.setMarkedText(
-                        "",
-                        selectionRange: NSRange(location: 0, length: 0),
-                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-                    )
-                }
-                hadMarkedText = false
-                _ = bridge.resetComposition()
+        } else if !GlobalClipboardHotkeyManager.shared.didRecentlyTriggerGlobalToggle,
+                  ClipboardPanelManager.shared.matchesConfiguredShortcut(event) {
+            if bridge.getConfig()?.clipboard_history_enabled == true {
+                clearCompositionForClipboardPanel(client: sender)
+                ClipboardPanelManager.shared.show(client: sender)
+                return true
             }
-            ClipboardPanelManager.shared.show(client: sender)
+        } else if GlobalClipboardHotkeyManager.shared.didRecentlyTriggerGlobalToggle,
+                  ClipboardPanelManager.shared.matchesConfiguredShortcut(event) {
             return true
         }
 
@@ -1049,7 +1070,12 @@ final class LLIMKInputController: IMKInputController {
 
     @objc func openClipboardMenu(_ sender: Any?) {
         os_log("Menu action: openClipboardMenu", log: Self.menuLog, type: .default)
-        ClipboardPanelManager.shared.toggle(client: self.client() ?? self.lastClient)
+        let activeClient = Self.activeClientForGlobalClipboard
+            ?? (Self.isKeylingCurrentlyActiveInputSource() ? (self.client() ?? self.lastClient) : nil)
+        if !ClipboardPanelManager.shared.isVisible {
+            Self.prepareForGlobalClipboardPanel()
+        }
+        ClipboardPanelManager.shared.toggle(client: activeClient)
     }
 
     @objc func openPreferencesMenu(_ sender: Any?) {

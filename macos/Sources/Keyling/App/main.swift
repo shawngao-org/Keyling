@@ -8,6 +8,9 @@ enum LlimeIPC {
     static let stateDidChangeName = Notification.Name("com.keyling.ipc.stateDidChange")
     static let showUpdatePromptName = Notification.Name("com.keyling.ipc.showUpdatePrompt")
     static let showPreferencesName = Notification.Name("com.keyling.ipc.showPreferences")
+    static let requestAccessibilityPromptName = Notification.Name("com.keyling.ipc.requestAccessibilityPrompt")
+    static let queryAccessibilityStatusName = Notification.Name("com.keyling.ipc.queryAccessibilityStatus")
+    static let axStatusDidUpdateName = Notification.Name("com.keyling.ipc.axStatusDidUpdate")
     private static let processToken = "\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)"
     private static let ipcLog = OSLog(subsystem: "com.keyling.inputmethod", category: "IPC")
 
@@ -74,6 +77,75 @@ enum LlimeIPC {
             handler()
         }
     }
+
+    static func notifyRequestAccessibilityPrompt() {
+        DistributedNotificationCenter.default().postNotificationName(
+            requestAccessibilityPromptName,
+            object: processToken,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func notifyQueryAccessibilityStatus() {
+        DistributedNotificationCenter.default().postNotificationName(
+            queryAccessibilityStatusName,
+            object: processToken,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func notifyAxStatusDidUpdate() {
+        DistributedNotificationCenter.default().postNotificationName(
+            axStatusDidUpdateName,
+            object: processToken,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func notifyAccessibilityStatusDidUpdate() {
+        notifyAxStatusDidUpdate()
+    }
+
+    @discardableResult
+    static func observeRequestAccessibilityPrompt(_ handler: @escaping () -> Void) -> NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(
+            forName: requestAccessibilityPromptName,
+            object: nil,
+            queue: .main
+        ) { _ in
+            handler()
+        }
+    }
+
+    @discardableResult
+    static func observeQueryAccessibilityStatus(_ handler: @escaping () -> Void) -> NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(
+            forName: queryAccessibilityStatusName,
+            object: nil,
+            queue: .main
+        ) { _ in
+            handler()
+        }
+    }
+
+    @discardableResult
+    static func observeAxStatusDidUpdate(_ handler: @escaping () -> Void) -> NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(
+            forName: axStatusDidUpdateName,
+            object: nil,
+            queue: .main
+        ) { _ in
+            handler()
+        }
+    }
+
+    @discardableResult
+    static func observeAccessibilityStatusDidUpdate(_ handler: @escaping () -> Void) -> NSObjectProtocol {
+        observeAxStatusDidUpdate(handler)
+    }
 }
 
 /// Tracks the active `IMKServer` instance and automatically re-registers Keyling's XPC endpoint
@@ -120,6 +192,8 @@ enum ImkServerHost {
 @objc(LLIMKAppDelegate)
 final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
     private var ipcObserver: NSObjectProtocol?
+    private var axPromptObserver: NSObjectProtocol?
+    private var axQueryObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var lockObservers: [NSObjectProtocol] = []
     private var activityToken: NSObjectProtocol?
@@ -134,12 +208,14 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
             reason: "Keyling IMK Input Server"
         )
 
-        // Warm up Rust engine & storage overlay on launch, then start Win+V clipboard monitor & update checker
+        // Warm up Rust engine & storage overlay on launch, then start Win+V clipboard monitor, global hotkey & update checker
         _ = LlimeBridge.shared
         LLIMKInputController.installGlobalTISObserverIfNeeded()
         _ = ModifierTapCoordinator.shared
         ImkDiagLog.log("Keyling IMK daemon launched")
         ClipboardHistoryMonitor.shared.start()
+        GlobalClipboardHotkeyManager.shared.start()
+        AccessibilityPasteHelper.syncDaemonTrustStatusAndNotify()
         UpdateChecker.shared.startBackgroundAutoCheck()
 
         // Observe macOS sleep / wake / screen lock / unlock so Keyling cleans up transient state and
@@ -173,6 +249,7 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
         workspaceObservers.append(
             wsNC.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
                 ImkServerHost.refreshEndpointIfLaunchAgentRestarted()
+                AccessibilityPasteHelper.syncDaemonTrustStatusAndNotify()
             }
         )
 
@@ -191,12 +268,23 @@ final class LLIMKAppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        axPromptObserver = LlimeIPC.observeRequestAccessibilityPrompt {
+            AccessibilityPasteHelper.promptAndOpenSettingsInDaemon()
+        }
+        axQueryObserver = LlimeIPC.observeQueryAccessibilityStatus {
+            AccessibilityPasteHelper.syncDaemonTrustStatusAndNotify()
+        }
+
         // Live-reload config, themes, plugins, and user DB whenever the standalone Preferences app saves
         ipcObserver = LlimeIPC.observeExternalStateDidChange {
             LlimeBridge.shared.reloadFromDisk()
             ThemeImageCache.shared.clear()
             ModifierTapCoordinator.shared.refreshForConfigChange()
+            GlobalClipboardHotkeyManager.shared.refreshRegistration()
             if let cfg = LlimeBridge.shared.getConfig() {
+                if !cfg.clipboard_history_enabled {
+                    ClipboardPanelManager.shared.hide()
+                }
                 if !cfg.enable_english_mode {
                     LLIMKInputController.clearProgrammaticModeState()
                 }
@@ -344,6 +432,17 @@ if isPreferencesMode {
         ?? "Keyling_Connection"
     let bundleIdentifier = Bundle.main.bundleIdentifier
         ?? "com.keyling.inputmethod.Keyling"
+
+    // Enforce single-instance IMK daemon even if both LaunchAgent and imklaunchagent spawn concurrently
+    let myPid = ProcessInfo.processInfo.processIdentifier
+    let alreadyRunning = NSRunningApplication
+        .runningApplications(withBundleIdentifier: bundleIdentifier)
+        .contains { app in
+            app.processIdentifier != myPid && !app.isTerminated
+        }
+    if alreadyRunning {
+        exit(0)
+    }
 
     ImkServerHost.start(connectionName: connectionName, bundleIdentifier: bundleIdentifier)
     let appDelegate = LLIMKAppDelegate()
